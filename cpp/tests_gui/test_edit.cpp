@@ -222,6 +222,7 @@ private slots:
     // karta Elements: menu czesci i poziomow
     void elements_move_copy_level_endlevel();
     void elements_delete_extract_polygon_parts();
+    void elements_area_and_edit_nodes();
     // odejmowanie polygonow
     void subtract_polygons_hole_partial_and_delete();
     void ctrl_click_adds_polygon_lying_on_selected_one();
@@ -1366,7 +1367,10 @@ void EditTests::dock_elements_highlight() {
     QCOMPARE(tree->topLevelItemCount(), 2);  // Data0, Data1
     QCOMPARE(tree->topLevelItem(0)->text(0), QString("Data0"));
     QTreeWidgetItem* poly = tree->topLevelItem(0)->child(0);
-    QCOMPARE(poly->text(3), QString("3"));
+    // polilinia: bez Inner/Outer, dlugosc w metrach, liczba wezlow w podpowiedzi
+    QCOMPARE(poly->text(1), QString("N/A"));
+    QVERIFY(poly->text(3).endsWith(" m"));
+    QCOMPARE(poly->toolTip(3), QString::fromUtf8("Węzłów: 3"));
     auto highlighted = [&] {
         int n = 0;
         for (QGraphicsItem* item : f.scene.items())
@@ -3801,3 +3805,87 @@ void EditTests::zoom_keys() {
 
 QTEST_MAIN(EditTests)
 #include "test_edit.moc"
+
+void EditTests::elements_area_and_edit_nodes() {
+    DockFixture f;
+    QSignalSpy messages(&f.dock, &PropertiesDock::message);
+    const int commands = f.stack.count();
+
+    // POI: kolumny N/A, jeden wezel
+    f.select_only(f.poi());
+    QTreeWidgetItem* poi = f.dock.elements()->topLevelItem(0)->child(0);
+    QCOMPARE(poi->text(1), QString("N/A"));
+    QCOMPARE(poi->text(3), QString("N/A"));
+    QCOMPARE(*f.dock.nodes_text(0, 0), QString("52.100000 21.000000\n"));
+    QVERIFY(f.dock.edit_nodes(0, 0, "52.1 21\n52.2 21.1\n").contains("jeden"));
+    QVERIFY(f.dock.edit_nodes(0, 0, "52.2 abc").contains("Linia 1"));
+    QVERIFY(f.dock.edit_nodes(0, 0, "95 21").contains("zakresem"));
+    QCOMPARE(f.stack.count(), commands);
+    QVERIFY(f.dock.edit_nodes(0, 0, *f.dock.nodes_text(0, 0)).isEmpty());  // bez zmian - bez komendy
+    QCOMPARE(f.stack.count(), commands);
+    QVERIFY(f.dock.edit_nodes(0, 0, "\n(52.200000, 21.100000)\n").isEmpty());
+    QCOMPARE(f.stack.count(), commands + 1);
+    QCOMPARE(*f.dock.nodes_text(0, 0), QString("52.200000 21.100000\n"));
+    f.stack.undo();
+
+    // polilinia: wstawiony wezel; niezmienione zachowuja dokladna pozycje i numeracje
+    f.select_only(f.polyline());
+    const QString text = *f.dock.nodes_text(0, 0);
+    QCOMPARE(text, QString("52.100000 21.000000\n52.101000 21.001000\n52.102000 21.003000\n"));
+    const PointF n0 = f.node(1, 0, 0).pos(), n2 = f.node(1, 0, 2).pos();
+    QVERIFY(f.node(1, 0, 0).has_numeration());
+    QVERIFY(f.dock.edit_nodes(0, 0, "52.100000 21.000000\n52.101000 21.001000\n52.101500 21.002000\n"
+                                    "52.102000 21.003000\n")
+                .isEmpty());
+    QCOMPARE(f.node_count(1), size_t{4});
+    QCOMPARE(f.node(1, 0, 0).pos(), n0);
+    QCOMPARE(f.node(1, 0, 3).pos(), n2);
+    QVERIFY(f.node(1, 0, 0).has_numeration());
+    QVERIFY(f.dock.edit_nodes(0, 0, "52.1 21").contains("2"));  // za malo wezlow
+    // usuniecie wezla z numeracja - ostrzezenie w komunikacie
+    QVERIFY(f.dock.edit_nodes(0, 0, "52.101000 21.001000\n52.102000 21.003000\n").isEmpty());
+    QCOMPARE(f.node_count(1), size_t{2});
+    QVERIFY(messages.last().at(0).toString().contains("Hlevel: 1"));
+    f.stack.undo();
+    f.stack.undo();
+    QCOMPARE(f.map->to_mp_string(), f.original);
+
+    // polygon z dziura i osobna czescia
+    QMimeData mime;
+    mime.setText("[POLYGON]\nType=0x4e\n"
+                 "Data0=(52.1000,21.0000),(52.1000,21.0100),(52.1100,21.0100),(52.1100,21.0000)\n"
+                 "Data0=(52.1030,21.0030),(52.1030,21.0060),(52.1060,21.0060),(52.1060,21.0030)\n"
+                 "Data0=(52.1200,21.0200),(52.1200,21.0300),(52.1300,21.0300)\n[END]\n");
+    QCOMPARE(f.scene.paste(&mime, std::nullopt), 1);
+    f.select_only(f.scene.item_for_object(2));
+    const std::string before = f.map->to_mp_string();
+    const int polygon_commands = f.stack.count();
+    QTreeWidgetItem* outer = f.dock.elements()->topLevelItem(0)->child(0);
+    QCOMPARE(outer->text(1), QString("Outer"));
+    QCOMPARE(outer->child(0)->text(1), QString("Inner"));
+    // pola: 0,01 x 0,01 stopnia na 52,1 N ok. 759 tys. m2, dziura 0,003 x 0,003 ok. 68 tys. m2 - netto przy Outer
+    const auto area = [](const QString& t) { return t.section(' ', 0, 0).toDouble(); };
+    QVERIFY(outer->text(3).endsWith(QString::fromUtf8(" m²")));
+    QVERIFY(std::abs(area(outer->text(3)) - (759300 - 68340)) < 2000);
+    QVERIFY(std::abs(area(outer->child(0)->text(3)) - 68340) < 300);
+
+    // dziura wyprowadzona poza czesc zewnetrzna - odrzucone
+    QString error = f.dock.edit_nodes(0, 1, "52.1030 21.0030\n52.1030 21.0160\n52.1060 21.0160\n52.1060 21.0030\n");
+    QVERIFY(error.contains("Poly: 1"));
+    QCOMPARE(f.stack.count(), polygon_commands);
+    // czesc zewnetrzna zmniejszona tak, ze nie obejmuje dziury - odrzucone
+    error = f.dock.edit_nodes(0, 0, "52.1000 21.0000\n52.1000 21.0020\n52.1020 21.0020\n52.1020 21.0000\n");
+    QVERIFY(error.contains("Inner"));
+    QCOMPARE(f.stack.count(), polygon_commands);
+    // dziura przesunieta wewnatrz - dozwolone, pole sie zmienia
+    QVERIFY(f.dock.edit_nodes(0, 1, "52.1030 21.0030\n52.1030 21.0080\n52.1060 21.0080\n52.1060 21.0030\n")
+                .isEmpty());
+    QCOMPARE(f.stack.count(), polygon_commands + 1);
+    // samoprzecinajaca sie czesc - zapisana z ostrzezeniem
+    QVERIFY(f.dock.edit_nodes(0, 2, "52.1200 21.0200\n52.1300 21.0300\n52.1200 21.0300\n52.1300 21.0200\n")
+                .isEmpty());
+    QVERIFY(messages.last().at(0).toString().contains(QString::fromUtf8("samą siebie")));
+    f.stack.undo();
+    f.stack.undo();
+    QCOMPARE(f.map->to_mp_string(), before);
+}

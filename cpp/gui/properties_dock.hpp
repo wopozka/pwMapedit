@@ -58,6 +58,15 @@ public:
     void extract_element(int level, const std::vector<size_t>& polys);
     // Przeniesienie/kopia calego poziomu na wolny poziom; EndLevel podnoszony, gdy jest za niski.
     void move_level(int from_level, int to_level, bool copy);
+    // Wezly czesci jako tekst "szerokosc dlugosc" (6 miejsc, wezel w linii); nullopt, gdy czesci nie ma albo
+    // projekcja nie ma przeksztalcenia odwrotnego (UTM).
+    std::optional<QString> nodes_text(int level, size_t poly_num) const;
+    // Zastepuje wezly czesci wezlami z tekstu (jedna komenda undo). Niezmienione wezly zachowuja dokladna pozycje,
+    // numeracje i Hlevel. W polygonie zadna czesc poziomu nie moze zmienic charakteru (Outer/Inner). Zwraca opis
+    // bledu (nic nie zmienione) albo pusty tekst.
+    QString edit_nodes(int level, size_t poly_num, const QString& text);
+    // Okno edycji wezlow (menu kontekstowe karty Elements).
+    void edit_nodes_dialog(int level, size_t poly_num);
 
     // Pola dostepne dla testow.
     QComboBox* type_selector() const { return type_; }

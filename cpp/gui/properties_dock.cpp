@@ -4,6 +4,10 @@
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QCompleter>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFontDatabase>
+#include <QRegularExpression>
 #include <QEvent>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -27,6 +31,9 @@
 #include <QTableWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
 
 #include "map_items.hpp"
 #include "map_styles.hpp"
@@ -87,6 +94,136 @@ QPainterPath poly_path(const Poly& poly, bool polygon) {
     QPainterPath path;
     path.addPolygon(pp);
     return path;
+}
+
+// Czesci poziomu polygonu: dla kazdej numer czesci zewnetrznej, w ktorej lezy (Inner), albo -1 (Outer).
+// Jak fill_map_object_properteies_elements: czesc zawarta w poprzedniej zewnetrznej jest wewnetrzna (dziura),
+// inaczej zaczyna nowa czesc zewnetrzna. Puste czesci sa pomijane (-1). Dla polilinii i POI same -1.
+std::vector<long> part_parents(const std::vector<Poly>& polys, bool polygon) {
+    std::vector<long> parents(polys.size(), -1);
+    if (!polygon) return parents;
+    long outer = -1;
+    QPainterPath outer_path;
+    for (size_t i = 0; i < polys.size(); ++i) {
+        if (polys[i].empty()) continue;
+        const QPainterPath path = poly_path(polys[i], true);
+        if (outer >= 0 && outer_path.contains(path)) {
+            parents[i] = outer;
+            outer_path.addPath(path);
+        } else {
+            outer = static_cast<long>(i);
+            outer_path = path;
+        }
+    }
+    return parents;
+}
+
+// Wspolrzedne geograficzne wezlow; nullopt, gdy projekcja nie ma przeksztalcenia odwrotnego (UTM).
+std::optional<std::vector<GeoPoint>> geo_points(const Projection* projection, const Poly& poly) {
+    if (!projection) return std::nullopt;
+    std::vector<GeoPoint> points;
+    points.reserve(poly.size());
+    try {
+        for (const Node& n : poly) points.push_back(projection->canvas_to_geo(n.x(), n.y()));
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    return points;
+}
+
+// do 1 km2 w m2, powyzej w km2
+QString area_text(double m2) {
+    if (m2 < 1e6) return QString::asprintf("%.0f m²", m2);
+    return QString::asprintf("%.3f km²", m2 / 1e6);
+}
+
+// do 1 km w m, powyzej w km
+QString length_text(double m) {
+    if (m < 1000) return QString::asprintf("%.1f m", m);
+    return QString::asprintf("%.3f km", m / 1000);
+}
+
+// Czy linia (closed: pierscien polygonu) przecina sama siebie - sprawdzane tylko wlasciwe przeciecia
+// niesasiednich odcinkow (bez stykow w wierzcholkach). Dla bardzo duzych czesci (koszt n^2) pomijane.
+bool self_intersects(const Poly& poly, bool closed) {
+    const size_t n = poly.size();
+    if (n < 4 || n > 3000) return false;
+    const size_t segments = closed ? n : n - 1;
+    auto pt = [&](size_t i) { return poly[i % n].pos(); };
+    auto orient = [](PointF a, PointF b, PointF c) {
+        const double v = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        return (v > 0) - (v < 0);
+    };
+    for (size_t i = 0; i < segments; ++i) {
+        const PointF a = pt(i), b = pt(i + 1);
+        for (size_t j = i + 2; j < segments; ++j) {
+            if (closed && i == 0 && j == segments - 1) continue;  // sasiednie przez domkniecie
+            const PointF c = pt(j), d = pt(j + 1);
+            if (orient(a, b, c) * orient(a, b, d) < 0 && orient(c, d, a) * orient(c, d, b) < 0) return true;
+        }
+    }
+    return false;
+}
+
+// Tekst okna edycji wezlow -> punkty. Linia: "szerokosc dlugosc" (separator: spacje, przecinek lub sredniki,
+// nawiasy jak w pliku mp sa dopuszczalne); puste linie pomijane. Zwraca opis bledu albo pusty tekst.
+QString parse_geo_lines(const QString& text, std::vector<GeoPoint>& out) {
+    static const QRegularExpression separators("[\\s,;()]+");
+    const QStringList lines = text.split('\n');
+    for (int i = 0; i < lines.size(); ++i) {
+        const QStringList parts = lines[i].split(separators, Qt::SkipEmptyParts);
+        if (parts.isEmpty()) continue;
+        bool ok_lat = false, ok_lon = false;
+        const double lat = parts.size() == 2 ? parts[0].toDouble(&ok_lat) : 0;
+        const double lon = parts.size() == 2 ? parts[1].toDouble(&ok_lon) : 0;
+        if (!ok_lat || !ok_lon)
+            return QObject::tr("Linia %1: oczekiwano dwóch liczb „szerokość długość”, np. 50.951950 18.251240.")
+                .arg(i + 1);
+        if (lat < -85 || lat > 85 || lon < -180 || lon > 180)
+            return QObject::tr("Linia %1: współrzędne poza zakresem (szerokość ±85, długość ±180).").arg(i + 1);
+        out.push_back({lat, lon});
+    }
+    return {};
+}
+
+// Klucz porownania wezlow starego i nowego tekstu: wspolrzedne zaokraglone do 6 miejsc (jak w tekscie okna).
+std::pair<long long, long long> geo_key(GeoPoint g) {
+    return {std::llround(g.latitude * 1e6), std::llround(g.longitude * 1e6)};
+}
+
+// Pary (stary indeks, nowy indeks) wezlow niezmienionych: wspolny poczatek i koniec, srodek przez LCS
+// (dla bardzo dlugich zmienionych fragmentow bez LCS - wezly dopasowane tylko po pozycji).
+std::vector<std::pair<size_t, size_t>> match_nodes(const std::vector<std::pair<long long, long long>>& a,
+                                                   const std::vector<std::pair<long long, long long>>& b) {
+    size_t prefix = 0;
+    while (prefix < a.size() && prefix < b.size() && a[prefix] == b[prefix]) ++prefix;
+    size_t suffix = 0;
+    while (suffix < a.size() - prefix && suffix < b.size() - prefix &&
+           a[a.size() - 1 - suffix] == b[b.size() - 1 - suffix])
+        ++suffix;
+    std::vector<std::pair<size_t, size_t>> pairs;
+    for (size_t i = 0; i < prefix; ++i) pairs.emplace_back(i, i);
+    const size_t n = a.size() - prefix - suffix, m = b.size() - prefix - suffix;
+    if (n > 0 && m > 0 && n * m <= 4'000'000) {
+        std::vector<std::vector<unsigned>> lcs(n + 1, std::vector<unsigned>(m + 1, 0));
+        for (size_t i = n; i-- > 0;)
+            for (size_t j = m; j-- > 0;)
+                lcs[i][j] = a[prefix + i] == b[prefix + j] ? lcs[i + 1][j + 1] + 1
+                                                           : std::max(lcs[i + 1][j], lcs[i][j + 1]);
+        size_t i = 0, j = 0;
+        while (i < n && j < m) {
+            if (a[prefix + i] == b[prefix + j]) {
+                pairs.emplace_back(prefix + i, prefix + j);
+                ++i, ++j;
+            } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
+                ++i;
+            } else {
+                ++j;
+            }
+        }
+    }
+    for (size_t k = 0; k < suffix; ++k) pairs.emplace_back(a.size() - suffix + k, b.size() - suffix + k);
+    return pairs;
 }
 
 constexpr int ROUTE_PARAMS = 12;
@@ -221,7 +358,8 @@ QWidget* PropertiesDock::build_elements_tab() {
     auto* box = new QVBoxLayout(page);
     elements_ = new QTreeWidget(page);
     elements_->setColumnCount(4);
-    elements_->setHeaderLabels({tr("Nr Data/Nr poly"), tr("Inner/Outer"), tr("Lat/Lon 1 punkt"), tr("Węzły")});
+    elements_->setHeaderLabels(
+        {tr("Nr Data/Nr poly"), tr("Inner/Outer"), tr("Lat/Lon 1 punkt"), tr("Pole/Długość")});
     connect(elements_, &QTreeWidget::itemSelectionChanged, this, &PropertiesDock::element_selected);
     elements_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(elements_, &QTreeWidget::customContextMenuRequested, this, &PropertiesDock::elements_context_menu);
@@ -428,33 +566,40 @@ void PropertiesDock::fill_elements() {
         level_item->setData(0, LEVEL_ROLE, level);
         if (o.kind() == ObjectKind::Poi) {
             if (polys->empty() || polys->front().empty()) continue;
-            auto* item = new QTreeWidgetItem(level_item, {"POI", "", geo_text(projection, polys->front().front())});
+            auto* item =
+                new QTreeWidgetItem(level_item, {"POI", "N/A", geo_text(projection, polys->front().front()), "N/A"});
             item->setData(0, Qt::UserRole, level);
             item->setData(1, Qt::UserRole, 0);
             continue;
         }
-        // Jak fill_map_object_properteies_elements: w polygonie czesc zawarta w poprzedniej zewnetrznej jest
-        // wewnetrzna (dziura), inaczej zaczyna nowa czesc zewnetrzna.
-        QTreeWidgetItem* outer = nullptr;
-        QPainterPath outer_path;
+        // polygon: Inner pod swoja czescia Outer; pole netto czesci Outer (bez dziur), przy Inner pole dziury
+        const std::vector<long> parents = part_parents(*polys, polygon);
+        std::vector<QTreeWidgetItem*> items(polys->size(), nullptr);
+        std::vector<double> measure(polys->size(), std::nan(""));
         for (size_t poly_num = 0; poly_num < polys->size(); ++poly_num) {
             const Poly& poly = (*polys)[poly_num];
             if (poly.empty()) continue;
-            const QPainterPath path = poly_path(poly, polygon);
-            const bool inner = polygon && outer && outer_path.contains(path);
-            auto* item = new QTreeWidgetItem(inner ? outer : level_item);
+            const long parent = parents[poly_num];
+            auto* item = new QTreeWidgetItem(parent >= 0 ? items[parent] : level_item);
+            items[poly_num] = item;
             item->setText(0, QString("Poly: %1").arg(poly_num));
-            item->setText(1, inner ? "Inner" : "Outer");
+            item->setText(1, polygon ? (parent >= 0 ? "Inner" : "Outer") : "N/A");
             item->setText(2, geo_text(projection, poly.front()));
-            item->setText(3, QString::number(poly.size()));
+            item->setToolTip(3, tr("Węzłów: %1").arg(poly.size()));
             item->setData(0, Qt::UserRole, level);
             item->setData(1, Qt::UserRole, static_cast<qulonglong>(poly_num));
-            if (inner) {
-                outer_path.addPath(path);
-            } else if (polygon) {
-                outer = item;
-                outer_path = path;
-            }
+            if (const auto points = geo_points(projection, poly))
+                measure[poly_num] = polygon ? misc::spherical_area_m2(*points) : misc::geodesic_length_m(*points);
+        }
+        std::vector<double> net = measure;
+        for (size_t i = 0; i < polys->size(); ++i)
+            if (parents[i] >= 0) net[parents[i]] -= measure[i];
+        for (size_t i = 0; i < polys->size(); ++i) {
+            if (!items[i]) continue;
+            if (std::isnan(net[i]))
+                items[i]->setText(3, "N/A");
+            else
+                items[i]->setText(3, polygon ? area_text(std::max(net[i], 0.0)) : length_text(net[i]));
         }
     }
     elements_->expandAll();
@@ -766,6 +911,9 @@ void PropertiesDock::elements_context_menu(const QPoint& pos) {
             polys.push_back(static_cast<size_t>(item->child(i)->data(1, Qt::UserRole).toULongLong()));
         menu.addAction(tr("Usuń element"), this, [this, level, polys] { delete_element(level, polys); });
         menu.addAction(tr("Ekstrahuj element"), this, [this, level, polys] { extract_element(level, polys); });
+        const size_t poly_num = polys.front();
+        QAction* edit = menu.addAction(tr("Edytuj węzły"), this, [this, level, poly_num] { edit_nodes_dialog(level, poly_num); });
+        edit->setEnabled(nodes_text(level, poly_num).has_value());
     }
     if (!menu.isEmpty()) menu.exec(elements_->viewport()->mapToGlobal(pos));
 }
@@ -801,6 +949,136 @@ void PropertiesDock::extract_element(int level, const std::vector<size_t>& polys
     after.bbox = after.data->obj_bounding_box();
     scene_->replace_and_add(*obj_, std::move(after), std::move(added), tr("Ekstrahuj element"));
     emit message(tr("Wyekstrahowano element z poziomu Data%1 jako nowy obiekt.").arg(level));
+}
+
+std::optional<QString> PropertiesDock::nodes_text(int level, size_t poly_num) const {
+    const MapObject* o = object();
+    if (!o || !o->data) return std::nullopt;
+    const auto* polys = o->data->polys_for_data_level(level);
+    if (!polys || poly_num >= polys->size()) return std::nullopt;
+    const auto points = geo_points(o->projection(), (*polys)[poly_num]);
+    if (!points) return std::nullopt;
+    QString text;
+    for (const GeoPoint& g : *points) text += QString::asprintf("%.6f %.6f\n", g.latitude, g.longitude);
+    return text;
+}
+
+QString PropertiesDock::edit_nodes(int level, size_t poly_num, const QString& text) {
+    const MapObject* o = object();
+    if (!o || !o->data || grip_) return tr("Brak obiektu do edycji.");
+    const auto* polys = o->data->polys_for_data_level(level);
+    if (!polys || poly_num >= polys->size()) return tr("Brak części Data%1 / Poly %2.").arg(level).arg(poly_num);
+    const Poly& old_poly = (*polys)[poly_num];
+    const Projection* projection = o->projection();
+    const auto old_points = geo_points(projection, old_poly);
+    if (!old_points) return tr("Projekcja mapy nie pozwala na edycję współrzędnych geograficznych.");
+
+    std::vector<GeoPoint> points;
+    if (QString error = parse_geo_lines(text, points); !error.isEmpty()) return error;
+    const ObjectKind kind = o->kind();
+    const bool polygon = kind == ObjectKind::Polygon;
+    if (kind == ObjectKind::Poi && points.size() != 1) return tr("POI musi mieć dokładnie jeden węzeł.");
+    if (kind == ObjectKind::Polyline && points.size() < 2) return tr("Polilinia musi mieć co najmniej 2 węzły.");
+    if (polygon && points.size() < 3) return tr("Polygon musi mieć co najmniej 3 węzły.");
+
+    // nowa czesc: niezmienione wezly zostaja (dokladna pozycja, numeracja, Hlevel), zmienione na tym samym
+    // miejscu zachowuja atrybuty, nowe sa czyste
+    std::vector<std::pair<long long, long long>> old_keys, new_keys;
+    for (const GeoPoint& g : *old_points) old_keys.push_back(geo_key(g));
+    for (const GeoPoint& g : points) new_keys.push_back(geo_key(g));
+    auto pairs = match_nodes(old_keys, new_keys);
+    pairs.emplace_back(old_poly.size(), points.size());  // wartownik
+    Poly poly;
+    poly.reserve(points.size());
+    size_t lost = 0;  // usuniete wezly z numeracja albo Hlevel
+    auto canvas_node = [&](size_t j, Node node) {
+        const PointF p = projection->geo_to_canvas(points[j].latitude, points[j].longitude);
+        node.set_pos(p);
+        return node;
+    };
+    size_t oi = 0, ni = 0;
+    for (const auto& [om, nm] : pairs) {
+        // fragment zmieniony: old[oi, om) -> new[ni, nm)
+        for (size_t k = 0; ni + k < nm; ++k)
+            poly.push_back(canvas_node(ni + k, oi + k < om ? old_poly[oi + k] : Node()));
+        for (size_t k = nm - ni; oi + k < om; ++k)
+            if (old_poly[oi + k].has_numeration() || old_poly[oi + k].has_hlevel()) ++lost;
+        if (om < old_poly.size()) poly.push_back(old_poly[om]);
+        oi = om + 1;
+        ni = nm + 1;
+    }
+    for (const Node& n : poly)
+        if (!std::isfinite(n.x()) || !std::isfinite(n.y())) return tr("Nie można przeliczyć współrzędnych.");
+
+    MapObject after = *o;
+    after.data->set_poly_from_node_list(level, poly_num, poly);
+    if (kind == ObjectKind::Polyline &&
+        std::any_of(poly.begin(), poly.end(), [](const Node& n) { return n.has_numeration(); })) {
+        try {
+            after.data->clean_numbers_definitions(level, poly_num);
+        } catch (const MpError&) {
+        }
+    }
+    if (polygon) {
+        // charakter czesci (Outer / Inner w ktorej czesci Outer) nie moze sie zmienic - ani edytowanej,
+        // ani pozostalych czesci poziomu
+        const auto before = part_parents(*polys, true);
+        const auto now = part_parents(*after.data->polys_for_data_level(level), true);
+        for (size_t i = 0; i < before.size(); ++i) {
+            if (before[i] == now[i]) continue;
+            auto describe = [](long parent) {
+                return parent < 0 ? QString("Outer") : QString("Inner (w Poly: %1)").arg(parent);
+            };
+            return tr("Zmiana niedozwolona: Poly: %1 była %2, po edycji byłaby %3.")
+                .arg(i)
+                .arg(describe(before[i]), describe(now[i]));
+        }
+    }
+    after.bbox = after.data->obj_bounding_box();
+    const int precision = scene_->map()->precision();
+    if (after.to_mp_record(precision) == o->to_mp_record(precision)) return {};  // nic sie nie zmienilo
+    scene_->replace_object(*obj_, std::move(after), tr("Edytuj węzły"));
+    QString note;
+    if (lost > 0) note += tr(" Usunięte węzły z numeracją lub Hlevel: %1.").arg(lost);
+    if (kind != ObjectKind::Poi && self_intersects(poly, polygon)) note += tr(" Uwaga: część przecina samą siebie.");
+    emit message(tr("Zmieniono węzły Data%1 / Poly %2 (%3 węzłów).").arg(level).arg(poly_num).arg(poly.size()) + note);
+    return {};
+}
+
+void PropertiesDock::edit_nodes_dialog(int level, size_t poly_num) {
+    const std::optional<QString> text = nodes_text(level, poly_num);
+    if (!text) {
+        emit message(tr("Nie można edytować węzłów tej części (projekcja bez współrzędnych geograficznych)."));
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Edytuj węzły – Data%1, Poly %2").arg(level).arg(poly_num));
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(tr("Jeden węzeł w linii: szerokość długość, np. 50.951950 18.251240"), &dialog));
+    auto* edit = new QPlainTextEdit(&dialog);
+    edit->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    edit->setLineWrapMode(QPlainTextEdit::NoWrap);
+    edit->setPlainText(*text);
+    layout->addWidget(edit);
+    auto* error = new QLabel(&dialog);
+    error->setWordWrap(true);
+    error->setStyleSheet("color: #d03030;");
+    error->hide();
+    layout->addWidget(error);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const QString message = edit_nodes(level, poly_num, edit->toPlainText());
+        if (message.isEmpty()) {
+            dialog.accept();
+        } else {
+            error->setText(message);
+            error->show();
+        }
+    });
+    dialog.resize(420, 520);
+    dialog.exec();
 }
 
 void PropertiesDock::move_level(int from_level, int to_level, bool copy) {

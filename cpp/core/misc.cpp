@@ -92,7 +92,8 @@ double vincenty_distance(GeoPoint coord1, GeoPoint coord2) {
         sigma = std::atan2(sin_sigma, cos_sigma);
         double sin_alpha = (cos_u1 * cos_u2 * sin_lambda) / sin_sigma;
         cos_sq_alpha = 1 - std::pow(sin_alpha, 2);
-        cos2_sigma_m = cos_sigma - ((2 * sin_u1 * sin_u2) / cos_sq_alpha);
+        // linia na rowniku: cos_sq_alpha = 0 (w Pythonie dzielenie przez zero / NaN)
+        cos2_sigma_m = cos_sq_alpha == 0 ? 0 : cos_sigma - ((2 * sin_u1 * sin_u2) / cos_sq_alpha);
         double C = (f / 16) * cos_sq_alpha * (4 + f * (4 - 3 * cos_sq_alpha));
         double Lambda_prev = Lambda;
         Lambda = L + (1 - C) * f * sin_alpha *
@@ -109,6 +110,28 @@ double vincenty_distance(GeoPoint coord1, GeoPoint coord2) {
                              (1.0 / 6) * B * cos2_sigma_m * (-3 + 4 * std::pow(sin_sigma, 2)) *
                                  (-3 + 4 * std::pow(cos2_sigma_m, 2))));
     return b * A * (sigma - delta_sig);
+}
+
+double geodesic_length_m(const std::vector<GeoPoint>& points) {
+    double length = 0.0;
+    for (size_t i = 1; i < points.size(); ++i) {
+        if (points[i - 1].latitude == points[i].latitude && points[i - 1].longitude == points[i].longitude) continue;
+        length += vincenty_distance(points[i - 1], points[i]);
+    }
+    return length;
+}
+
+double spherical_area_m2(const std::vector<GeoPoint>& ring) {
+    const double radius = 6371007.181;  // promien autaliczny WGS-84
+    const size_t n = ring.size();
+    if (n < 3) return 0.0;
+    double sum = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        const GeoPoint& p1 = ring[i];
+        const GeoPoint& p2 = ring[(i + 1) % n];
+        sum += radians(p2.longitude - p1.longitude) * (2 + std::sin(radians(p1.latitude)) + std::sin(radians(p2.latitude)));
+    }
+    return std::fabs(sum * radius * radius / 2.0);
 }
 
 std::pair<std::string, std::string> return_icon_definition(const std::vector<std::string>& icon_def) {

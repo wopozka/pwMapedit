@@ -23,6 +23,11 @@ double calculate_label_angle(double angle);
 double great_circle_distance(GeoPoint coord1, GeoPoint coord2);
 // Odleglosc w metrach (wzor Vincenty'ego, WGS-84).
 double vincenty_distance(GeoPoint coord1, GeoPoint coord2);
+// Dlugosc linii w metrach: suma odleglosci Vincenty'ego miedzy kolejnymi punktami.
+double geodesic_length_m(const std::vector<GeoPoint>& points);
+// Pole wielokata (pierscien domykany automatycznie) w m2 na sferze o promieniu autalicznym WGS-84 (wzor
+// Chamberlaina-Duquette'a, jak ol/sphere getArea). Na szerokosciach Polski blad wzgledem elipsoidy < 0,5%.
+double spherical_area_m2(const std::vector<GeoPoint>& ring);
 
 // Odczyt ikon POI z pliku skorki: typ -> definicja XPM. Pusty slownik, gdy pliku nie ma.
 std::map<std::string, std::string> read_icons_from_skin_file(const std::string& skin_filename);

@@ -146,3 +146,19 @@ TEST(utm_conversion) {
     CHECK_EQ(g.longitude, 21.0);
     CHECK_THROWS(utm::from_latlon(85.0, 0.0));
 }
+
+TEST(geodesic_length_and_area) {
+    // 1 stopien dlugosci na rowniku WGS-84 = 111319,49 m; powtorzony punkt nic nie dodaje
+    CHECK(std::fabs(misc::geodesic_length_m({{0, 0}, {0, 0}, {0, 1}}) - 111319.49) < 0.1);
+    CHECK_EQ(misc::geodesic_length_m({{52, 21}}), 0.0);
+    // kwadrat 0,01 x 0,01 stopnia na 52 N: ok. 1111,95 m x 684,6 m (sfera), kierunek obiegu bez znaczenia
+    const std::vector<GeoPoint> square{{52.0, 21.0}, {52.0, 21.01}, {52.01, 21.01}, {52.01, 21.0}};
+    const double area = misc::spherical_area_m2(square);
+    CHECK(std::fabs(area - 1111.95 * 1111.95 * std::cos(52.005 * py::PI / 180)) < 50);
+    CHECK_EQ(misc::spherical_area_m2({square.rbegin(), square.rend()}), area);
+    // jawnie domkniety pierscien daje to samo pole
+    std::vector<GeoPoint> closed = square;
+    closed.push_back(square.front());
+    CHECK(std::fabs(misc::spherical_area_m2(closed) - area) < 1e-6);
+    CHECK_EQ(misc::spherical_area_m2({{52, 21}, {52, 22}}), 0.0);
+}

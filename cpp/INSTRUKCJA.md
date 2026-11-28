@@ -151,6 +151,14 @@ zmienia się w krzyżyk.
   linia (rondo) nie ma końców; tam, gdzie POI ślepy już stoi, nowy nie jest dodawany.
 - **Części i poziomy:** panel Właściwości → karta **Elements**, prawy przycisk:
   - na „Poly: N” – **Usuń element**, **Ekstrahuj element** (część staje się osobnym obiektem),
+    **Edytuj węzły** (także dla POI) – okno z węzłami, po jednym w linii: `szerokość długość`, np.
+    `50.951950 18.251240`. Można zmieniać, dopisywać i usuwać linie; niezmienione węzły zachowują dokładną
+    pozycję, numerację i Hlevel. W polygonie żadna część nie może zmienić charakteru (Outer zostaje Outer,
+    Inner zostaje Inner tej samej części) – inaczej zmiana jest odrzucona z opisem w oknie. Część przecinająca
+    samą siebie jest zapisywana z ostrzeżeniem na pasku stanu. Niedostępne w projekcji UTM,
+  - kolumna **Inner/Outer** dotyczy tylko polygonów (polilinia i POI: N/A); kolumna **Pole/Długość** – pole
+    polygonu (przy Outer netto, bez dziur) w m², od 1 km² w km², długość polilinii w m, od 1 km w km; liczba
+    węzłów w podpowiedzi po najechaniu na tę kolumnę,
   - na „DataN” – **Przenieś na poziom** / **Skopiuj na poziom**.
 
 ## 8. Zapis
