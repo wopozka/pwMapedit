@@ -636,6 +636,82 @@ int MapScene::change_selected_type(long long type) {
     return count;
 }
 
+namespace {
+// Zaznaczone obiekty danych rodzajow, kazdy raz (lista z selected_object_items jest posortowana po indeksie;
+// obiekt z kilkoma poziomami Data moze miec kilka zaznaczonych elementow).
+std::vector<MapObjectItem*> unique_selected(const std::vector<MapObjectItem*>& selected,
+                                            const std::vector<ObjectKind>& kinds) {
+    std::vector<MapObjectItem*> result;
+    std::optional<size_t> previous;
+    for (MapObjectItem* item : selected) {
+        if (previous == item->object_index()) continue;
+        if (std::find(kinds.begin(), kinds.end(), item->object().kind()) == kinds.end()) continue;
+        previous = item->object_index();
+        result.push_back(item);
+    }
+    return result;
+}
+}  // namespace
+
+int MapScene::count_selected(const std::vector<ObjectKind>& kinds) const {
+    return static_cast<int>(unique_selected(selected_object_items(), kinds).size());
+}
+
+int MapScene::change_selected(const std::vector<ObjectKind>& kinds, const QString& text,
+                              const std::function<void(MapObject&)>& change) {
+    if (!map_) return 0;
+    const int precision = map_->precision();
+    auto* command = new QUndoCommand;
+    for (MapObjectItem* item : unique_selected(selected_object_items(), kinds)) {
+        const MapObject& obj = item->object();
+        MapObject after = obj;
+        change(after);
+        if (after.to_mp_record(precision) == obj.to_mp_record(precision)) continue;
+        new ReplaceObjectCmd(this, item->object_index(), obj, std::move(after), QString(), command);
+    }
+    const int count = command->childCount();
+    if (count == 0) {
+        delete command;
+        return 0;
+    }
+    command->setText(tr("%1 (%2 obiektów)").arg(text).arg(count));
+    push_command(command);
+    return count;
+}
+
+int MapScene::set_selected_label(const std::optional<std::string>& label) {
+    const QString text = label ? tr("Label = %1").arg(QString::fromStdString(encoding::cp1250_to_utf8(*label)))
+                               : tr("Usuń Label");
+    return change_selected({ObjectKind::Poi, ObjectKind::Polyline, ObjectKind::Polygon}, text,
+                           [&](MapObject& o) { o.label1 = label; });
+}
+
+int MapScene::set_selected_endlevel(int level, int* raised) {
+    int raised_count = 0;
+    const int count = change_selected({ObjectKind::Poi, ObjectKind::Polyline, ObjectKind::Polygon},
+                                      tr("EndLevel = %1").arg(level), [&](MapObject& o) {
+                                          // obiekt musi byc widoczny na swoim najwyzszym poziomie Data
+                                          const int max_level = o.data ? o.data->max_data_level() : -1;
+                                          long long value = level;
+                                          if (max_level > level) {
+                                              value = max_level;
+                                              ++raised_count;
+                                          }
+                                          o.endlevel = value;
+                                      });
+    if (raised) *raised = raised_count;
+    return count;
+}
+
+int MapScene::toggle_selected_dirindicator(bool* turned_on) {
+    const std::vector<MapObjectItem*> lines = unique_selected(selected_object_items(), {ObjectKind::Polyline});
+    const bool on = std::any_of(lines.begin(), lines.end(),
+                                [](MapObjectItem* item) { return !item->object().dirindicator; });
+    if (turned_on) *turned_on = on;
+    return change_selected({ObjectKind::Polyline}, on ? tr("Dodaj jednokierunkowość") : tr("Usuń jednokierunkowość"),
+                           [on](MapObject& o) { o.dirindicator = on; });
+}
+
 QString MapScene::add_viaduct_pois(bool* changed) {
     if (changed) *changed = false;
     if (!map_) return {};

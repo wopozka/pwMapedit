@@ -31,13 +31,18 @@
 #include <algorithm>
 #include <set>
 #include <tuple>
+#include <QCursor>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QStatusBar>
 #include <QToolBar>
 #include <QUndoStack>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include "label_dialog.hpp"
 #include "map_items.hpp"
 #include "map_scene.hpp"
+#include "misc.hpp"
 #include "map_styles.hpp"
 #include "map_view.hpp"
 #include "properties_dock.hpp"
@@ -192,7 +197,23 @@ void MainWindow::create_actions_and_menus() {
     });
     copy_extras->setShortcut(QKeySequence(tr("Ctrl+Alt+C")));
     edit_menu->addSeparator();
-    edit_menu->addAction(tr("&Odwróć polilinię"), scene_, &MapScene::reverse_selected_polylines);
+    QAction* reverse = edit_menu->addAction(tr("&Odwróć polilinię"), this, &MainWindow::reverse_selected_polylines);
+    // Wlasciwosci zaznaczonych obiektow bez przeklikiwania panelu: skroty dwuklawiszowe z prefiksem d
+    // (lewa reka w rzedzie asdf, jak d t / d w / d s).
+    QMenu* properties_menu = edit_menu->addMenu(tr("&Właściwości zaznaczenia"));
+    QAction* label = properties_menu->addAction(tr("&Label…"), this, &MainWindow::edit_selected_label);
+    label->setShortcut(QKeySequence(QStringLiteral("D, E")));
+    QMenu* endlevel_menu = properties_menu->addMenu(tr("&EndLevel"));
+    for (int level = 0; level <= 5; ++level) {
+        QAction* act = endlevel_menu->addAction(tr("EndLevel = %1").arg(level), this,
+                                                [this, level] { set_selected_endlevel(level); });
+        act->setShortcut(QKeySequence(QStringLiteral("D, %1").arg(level)));
+    }
+    QAction* direction =
+        properties_menu->addAction(tr("&Kierunek (DirIndicator) wł./wył."), this, &MainWindow::toggle_selected_direction);
+    direction->setShortcut(QKeySequence(QStringLiteral("D, D")));
+    reverse->setShortcut(QKeySequence(QStringLiteral("D, R")));
+    properties_menu->addAction(reverse);
     split_action_ = edit_menu->addAction(tr("&Podziel polilinię w węźle"), scene_, &MapScene::split_at_active_grip);
     merge_action_ = edit_menu->addAction(tr("Połą&cz polilinie"), this, &MainWindow::merge_polylines);
     // Insert w trybie edycji wezlow: nowy wezel pod kursorem (jak w Pythonie)
@@ -875,6 +896,86 @@ void MainWindow::change_selected_type() {
         show_message(tr("Zmieniono Type na 0x%1: %2 obiekt(ów).").arg(type, 0, 16).arg(changed));
     else
         show_message(tr("Type bez zmian – zaznaczone obiekty już mają typ 0x%1.").arg(type, 0, 16));
+}
+
+void MainWindow::edit_selected_label() {
+    const std::vector<ObjectKind> kinds = {ObjectKind::Poi, ObjectKind::Polyline, ObjectKind::Polygon};
+    const int count = scene_->count_selected(kinds);
+    if (count == 0) {
+        show_message(tr("Zaznacz POI, polilinie albo polygony, którym ma zostać ustawiony Label."));
+        return;
+    }
+    // wspolny Label zaznaczonych obiektow; rozne - puste pole z napisem "(różne)"
+    std::optional<std::optional<std::string>> common;
+    bool mixed = false;
+    for (MapObjectItem* item : scene_->selected_object_items()) {
+        const MapObject& obj = item->object();
+        if (std::find(kinds.begin(), kinds.end(), obj.kind()) == kinds.end()) continue;
+        if (!common)
+            common = obj.label1;
+        else if (*common != obj.label1)
+            mixed = true;
+    }
+    const QString text = !mixed && common && *common
+                             ? QString::fromStdString(encoding::cp1250_to_utf8(**common))
+                             : QString();
+    LabelDialog dialog(text, mixed, count, LabelDialog::load_history(*settings_), this);
+    // okienko przy kursorze, zeby nie odrywac wzroku od mapy
+    dialog.adjustSize();
+    QPoint pos = QCursor::pos() + QPoint(12, 12);
+    if (const QScreen* screen = QGuiApplication::screenAt(QCursor::pos())) {
+        const QRect area = screen->availableGeometry();
+        pos.setX(std::min(pos.x(), area.right() - dialog.width()));
+        pos.setY(std::min(pos.y(), area.bottom() - dialog.height()));
+    }
+    dialog.move(pos);
+    if (dialog.exec() != QDialog::Accepted) return;
+    const QString value = dialog.label();
+    LabelDialog::remember(*settings_, value);
+    const std::optional<std::string> label =
+        value.isEmpty() ? std::nullopt : std::optional<std::string>(encoding::utf8_to_cp1250(value.toStdString()));
+    const int changed = scene_->set_selected_label(label);
+    if (changed == 0)
+        show_message(tr("Label bez zmian."));
+    else if (value.isEmpty())
+        show_message(tr("Usunięto Label: %1 obiekt(ów).").arg(changed));
+    else
+        show_message(tr("Label „%1”: %2 obiekt(ów).").arg(value).arg(changed));
+}
+
+void MainWindow::set_selected_endlevel(int level) {
+    if (scene_->count_selected({ObjectKind::Poi, ObjectKind::Polyline, ObjectKind::Polygon}) == 0) {
+        show_message(tr("Zaznacz obiekty, którym ma zostać ustawiony EndLevel."));
+        return;
+    }
+    int raised = 0;
+    const int changed = scene_->set_selected_endlevel(level, &raised);
+    QString text = changed > 0 ? tr("EndLevel = %1: %2 obiekt(ów).").arg(level).arg(changed)
+                               : tr("EndLevel bez zmian.");
+    if (raised > 0)
+        text += tr(" %1 obiekt(ów) ma dane na wyższym poziomie – dostały EndLevel równy temu poziomowi.").arg(raised);
+    show_message(text);
+}
+
+void MainWindow::toggle_selected_direction() {
+    if (scene_->count_selected({ObjectKind::Polyline}) == 0) {
+        show_message(tr("Zaznacz polilinie, którym ma zostać zmieniony kierunek (DirIndicator)."));
+        return;
+    }
+    bool on = false;
+    const int changed = scene_->toggle_selected_dirindicator(&on);
+    show_message(on ? tr("Włączono kierunek (DirIndicator): %1 polilinii.").arg(changed)
+                    : tr("Wyłączono kierunek (DirIndicator): %1 polilinii.").arg(changed));
+}
+
+void MainWindow::reverse_selected_polylines() {
+    const int count = scene_->count_selected({ObjectKind::Polyline});
+    if (count == 0) {
+        show_message(tr("Zaznacz polilinie do odwrócenia."));
+        return;
+    }
+    scene_->reverse_selected_polylines();
+    show_message(tr("Odwrócono %1 polilinii.").arg(count));
 }
 
 void MainWindow::subtract_polygons(bool delete_second) {

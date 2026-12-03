@@ -43,7 +43,21 @@ Edytor map w formacie MP (Polish Format, np. mapy UMP) dla Windows 10/11 64-bit.
 | skopiować całą tabelę Extras zaznaczonego obiektu | **Ctrl+Alt+C** (szczegóły niżej) |
 | cofnąć / ponowić | **Ctrl+Z / Ctrl+Y** (działa dla każdej zmiany) |
 | zmienić typ, nazwę, adres, routing… | panel **Właściwości** po prawej (zaznacz jeden obiekt) |
-| odwrócić kierunek linii | **Edit → Odwróć polilinię** albo przycisk w panelu Właściwości |
+| odwrócić kierunek linii | **Edit → Odwróć polilinię**, klawisze **d**, potem **r**, albo przycisk w panelu Właściwości |
+| ustawić Label, EndLevel albo kierunek wielu obiektom naraz | **Edit → Właściwości zaznaczenia** albo skróty z klawiszem **d** (opis niżej) |
+
+### Właściwości zaznaczenia z klawiatury
+
+Zaznacz obiekty (także kilka, **Ctrl+klik**) i naciśnij **d**, a potem drugi klawisz. Zmiana obejmuje wszystkie
+zaznaczone obiekty, których dotyczy (pozostałe są pomijane), i cofa się jednym **Ctrl+Z**; wynik widać na pasku
+stanu.
+
+| Klawisze | Co robi |
+|---|---|
+| **d e** | **Label** POI, polilinii i polygonów: okienko przy kursorze. Gdy obiekty mają różne Label, pole jest puste z napisem „(różne)”. Lista podpowiada ostatnio wpisane nazwy (fragment w dowolnym miejscu, np. `wir` → `Żwirki`) – wybierz strzałką i **Enter**. Puste pole usuwa Label; Label2 i Label3 zostają bez zmian |
+| **d 0** … **d 5** | **EndLevel** = podana cyfra, od razu, bez okienka. Obiekt z danymi na wyższym poziomie (np. `Data3`) dostaje EndLevel równy temu poziomowi, żeby nie zniknął – pasek stanu to podaje. **d 0** usuwa EndLevel |
+| **d d** | **kierunek** polilinii (DirIndicator): gdy choć jedna zaznaczona go nie ma – dostają go wszystkie, w przeciwnym razie wszystkie go tracą |
+| **d r** | **odwraca** zaznaczone polilinie (wszystkie poziomy Data) |
 
 ### Wybór typu obiektu
 

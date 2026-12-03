@@ -106,6 +106,12 @@ private slots:
     void add_viaduct_pois();
     // Tools -> Dodaj bojki ślepy (MapScene::add_dead_end_pois); bez zmian - okno z informacja.
     void add_dead_end_pois();
+    // Edit -> Właściwości zaznaczenia (skroty d e, d 0-5, d d, d r): zmiany wszystkich zaznaczonych obiektow
+    // jedna komenda undo; wynik na pasku stanu.
+    void edit_selected_label();
+    void set_selected_endlevel(int level);
+    void toggle_selected_direction();
+    void reverse_selected_polylines();
     void set_single_key_shortcuts_enabled(bool enabled);
     // Tryb automatyczny: ustawia poziom wedlug biezacej skali (bez zmiany, gdy poziom sie zgadza).
     void update_auto_map_level();

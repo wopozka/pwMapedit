@@ -4,7 +4,9 @@
 #include <QGraphicsScene>
 #include <QPainterPath>
 #include <QPointF>
+#include <functional>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "constants.hpp"
@@ -231,6 +233,22 @@ public:
     // obiekty juz majace ten typ sa pomijane); ustawia tez ostatnio uzyty typ ich rodzaju. Wymaga zaznaczenia
     // obiektow jednego rodzaju - inaczej nic nie zmienia. Zwraca liczbe zmienionych obiektow.
     int change_selected_type(long long type);
+    // Wspolna zmiana zaznaczonych obiektow (Edit -> Właściwości zaznaczenia): change dostaje kopie kazdego
+    // zaznaczonego obiektu rodzaju z kinds (inne sa pomijane); obiekty, ktorych rekord MP sie nie zmienil, sa
+    // pomijane. Wszystko jedna komenda undo o opisie "text (N obiektów)". Zwraca liczbe zmienionych obiektow.
+    int change_selected(const std::vector<ObjectKind>& kinds, const QString& text,
+                        const std::function<void(MapObject&)>& change);
+    // Liczba zaznaczonych obiektow danych rodzajow (kazdy obiekt raz, niezaleznie od liczby poziomow Data).
+    int count_selected(const std::vector<ObjectKind>& kinds) const;
+    // Label (pierwsza etykieta) zaznaczonych POI, polilinii i polygonow; brak wartosci usuwa pole.
+    // Tekst w cp1250 jak w MapObject.
+    int set_selected_label(const std::optional<std::string>& label);
+    // EndLevel zaznaczonych obiektow; nie nizej niz ich najwyzszy poziom Data (raised - ilu obiektom
+    // ustawiono wyzszy niz level z tego powodu). 0 usuwa pole EndLevel.
+    int set_selected_endlevel(int level, int* raised = nullptr);
+    // DirIndicator zaznaczonych polilinii: gdy ktorakolwiek go nie ma - wlacza wszystkim, w przeciwnym razie
+    // wylacza. turned_on - kierunek po zmianie.
+    int toggle_selected_dirindicator(bool* turned_on = nullptr);
     // Tools -> Dodaj bojki wiadukt: POI WIADUKT (VIADUCT_POI_TYPE) w punktach, w ktorych zaznaczone polilinie
     // przecinaja sie (kazda para, pokazywany poziom; bez wspolnych wezlow i stykow - patrz line_crossings).
     // Przeciecia, przy ktorych POI wiadukt juz stoi, sa pomijane. Jedna komenda undo.

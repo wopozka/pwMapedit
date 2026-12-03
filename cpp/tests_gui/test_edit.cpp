@@ -21,6 +21,8 @@
 #include "gpx_reader.hpp"
 #include <QDoubleSpinBox>
 #include "main_window.hpp"
+#include "label_dialog.hpp"
+#include "misc.hpp"
 #include <QMessageBox>
 #include <QAbstractButton>
 #include <QFile>
@@ -243,6 +245,7 @@ private slots:
     void dead_end_pois_at_unconnected_ends();
     void marker_poi_key_sequences();
     void change_type_of_selection();
+    void selection_property_shortcuts();
     void auto_map_level_follows_scale();
     void dock_prev_next_node_buttons();
     void node_step_shortcuts();
@@ -3502,6 +3505,149 @@ void EditTests::change_type_of_selection() {
     QCOMPARE(type_of(0), 0x6LL);
     QCOMPARE(type_of(2), 0x2800LL);
     QCOMPARE(stack->index(), commands);
+    stack->setClean();
+}
+
+void EditTests::selection_property_shortcuts() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    qputenv("PWMAPEDIT_SETTINGS", dir.filePath("settings.ini").toUtf8());
+    const QString map_file = dir.filePath("mapa.mp");
+    {
+        QFile f(map_file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("[IMG ID]\nName=test\n[END-IMG ID]\n\n"
+                "[POI]\nType=0x2800\nLabel=Stara\nData0=(52.10050,21.00100)\n[END]\n\n"
+                "[POLYLINE]\nType=0x6\nData0=(52.10000,21.00000),(52.10000,21.00300)\n"
+                "Data3=(52.10000,21.00000),(52.10000,21.00300)\n[END]\n\n"
+                "[POLYLINE]\nType=0x6\nDirIndicator=1\nData0=(52.09900,21.00150),(52.10100,21.00150)\n[END]\n\n"
+                "[POLYGON]\nType=0x4e\nData0=(52.09900,21.00000),(52.09900,21.00100),(52.09950,21.00100)\n[END]\n\n");
+    }
+    MainWindow w(MapStyles::find_icons_dir());
+    w.set_quiet(true);
+    w.show();
+    QApplication::setActiveWindow(&w);
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QSignalSpy loaded(&w, &MainWindow::map_loaded);
+    w.open_file(map_file);
+    QVERIFY(loaded.wait(10000));
+    MapScene* scene = w.scene();
+    QUndoStack* stack = scene->undo_stack();
+    const MapData* map = scene->map();
+    auto obj = [&](size_t i) -> const MapObject& { return map->objects()[i]; };
+    auto keys = [&](Qt::Key first, Qt::Key second) {
+        // po zamknieciu okna Label aktywnosc wraca do okna glownego z opoznieniem, a skroty dzialaja tylko
+        // w aktywnym oknie
+        QApplication::setActiveWindow(&w);
+        w.view()->setFocus();
+        QTest::keyClick(w.view(), first);
+        QTest::keyClick(w.view(), second);
+    };
+    auto select_all = [&] {
+        for (size_t i = 0; i < 4; ++i) scene->item_for_object(i)->graphics_item()->setSelected(true);
+    };
+
+    // bez zaznaczenia nic sie nie dzieje
+    keys(Qt::Key_D, Qt::Key_2);
+    QCOMPARE(stack->count(), 0);
+
+    // d 2: wszystkie obiekty, polilinia z Data3 dostaje 3; jedno cofniecie
+    select_all();
+    keys(Qt::Key_D, Qt::Key_2);
+    QCOMPARE(stack->count(), 1);
+    QCOMPARE(obj(0).endlevel, 2LL);
+    QCOMPARE(obj(1).endlevel, 3LL);
+    QCOMPARE(obj(2).endlevel, 2LL);
+    QCOMPARE(obj(3).endlevel, 2LL);
+    // d 0 usuwa EndLevel (poza polilinia z Data3)
+    keys(Qt::Key_D, Qt::Key_0);
+    QCOMPARE(obj(0).endlevel, 0LL);
+    QCOMPARE(obj(1).endlevel, 3LL);
+    stack->undo();
+    stack->undo();
+    QCOMPARE(obj(0).endlevel, 0LL);
+    QCOMPARE(obj(1).endlevel, 0LL);
+
+    // d d: mieszany kierunek -> obie polilinie z kierunkiem, ponownie -> obie bez; POI i polygon pomijane
+    const int before_dir = stack->index();
+    keys(Qt::Key_D, Qt::Key_D);
+    QVERIFY(obj(1).dirindicator && obj(2).dirindicator);
+    QCOMPARE(stack->index(), before_dir + 1);
+    QVERIFY(stack->text(before_dir).contains("1 obiektów"));  // zmieniona tylko polilinia bez kierunku
+    keys(Qt::Key_D, Qt::Key_D);
+    QVERIFY(!obj(1).dirindicator && !obj(2).dirindicator);
+
+    // d r: odwraca zaznaczone polilinie
+    const PointF first = obj(2).data->polys_for_data_level(0)->front().front().pos();
+    const PointF last = obj(2).data->polys_for_data_level(0)->front().back().pos();
+    keys(Qt::Key_D, Qt::Key_R);
+    QVERIFY(obj(2).data->polys_for_data_level(0)->front().front().pos() == last);
+    QVERIFY(obj(2).data->polys_for_data_level(0)->front().back().pos() == first);
+
+    // d e: okno Label przy roznych wartosciach puste; wpisana nazwa trafia do POI, polilinii i polygonu
+    bool dialog_seen = false;
+    std::function<void(LabelDialog*)> on_dialog;
+    auto wait_dialog = [&] {
+        dialog_seen = false;
+        QTimer::singleShot(0, &w, [&] {
+            auto* dialog = qobject_cast<LabelDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog_seen = true;
+            on_dialog(dialog);
+            if (dialog->isVisible()) dialog->reject();  // blad nie moze zawiesic testu w exec
+        });
+    };
+    on_dialog = [&](LabelDialog* dialog) {
+        QCOMPARE(dialog->line_edit()->text(), QString());
+        QCOMPARE(dialog->line_edit()->placeholderText(), QString("(różne)"));
+        dialog->line_edit()->insert(QString::fromUtf8("Żwirki"));  // keyClicks przyjmuje tylko ASCII
+        QTest::keyClick(dialog->line_edit(), Qt::Key_Return);
+    };
+    wait_dialog();
+    const int before_label = stack->index();
+    keys(Qt::Key_D, Qt::Key_E);
+    QVERIFY(dialog_seen);
+    QCOMPARE(stack->index(), before_label + 1);
+    for (size_t i = 0; i < 4; ++i) {
+        QVERIFY(obj(i).label1);
+        QCOMPARE(QString::fromStdString(encoding::cp1250_to_utf8(*obj(i).label1)), QString::fromUtf8("Żwirki"));
+    }
+
+    // jeden obiekt: pole z jego Label; podpowiedz z historii wybrana Enterem zamyka okno
+    {
+        const std::optional<std::string> old = encoding::utf8_to_cp1250("Stara");
+        stack->undo();  // POI wraca do "Stara"
+        QCOMPARE(obj(0).label1, old);
+    }
+    scene->clearSelection();  // po cofnieciu, ktore przebudowuje elementy sceny
+    scene->item_for_object(0)->graphics_item()->setSelected(true);
+    bool enter_closed = false;
+    on_dialog = [&](LabelDialog* dialog) {
+        QCOMPARE(dialog->line_edit()->text(), QString("Stara"));
+        dialog->line_edit()->clear();
+        QTest::keyClicks(dialog->line_edit(), "wir");
+        QAbstractItemView* popup = dialog->line_edit()->completer()->popup();
+        QVERIFY(popup->isVisible());  // "wir" pasuje do srodka "Żwirki" z historii
+        QTest::keyClick(popup, Qt::Key_Down);
+        QTest::keyClick(popup, Qt::Key_Return);
+        QCoreApplication::processEvents();
+        enter_closed = !dialog->isVisible();
+    };
+    wait_dialog();
+    keys(Qt::Key_D, Qt::Key_E);
+    QVERIFY(dialog_seen);
+    QVERIFY(enter_closed);
+    QCOMPARE(QString::fromStdString(encoding::cp1250_to_utf8(*obj(0).label1)), QString::fromUtf8("Żwirki"));
+
+    // puste pole usuwa Label
+    on_dialog = [&](LabelDialog* dialog) {
+        dialog->line_edit()->clear();
+        QTest::keyClick(dialog->line_edit(), Qt::Key_Return);
+    };
+    wait_dialog();
+    keys(Qt::Key_D, Qt::Key_E);
+    QVERIFY(dialog_seen);
+    QVERIFY(!obj(0).label1);
     stack->setClean();
 }
 
