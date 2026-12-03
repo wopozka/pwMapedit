@@ -198,8 +198,19 @@ void MainWindow::create_actions_and_menus() {
     copy_extras->setShortcut(QKeySequence(tr("Ctrl+Alt+C")));
     edit_menu->addSeparator();
     // Wlasciwosci zaznaczonych obiektow bez przeklikiwania panelu: skroty dwuklawiszowe z prefiksem d
-    // (lewa reka w rzedzie asdf, jak d t / d w / d s).
-    QMenu* properties_menu = edit_menu->addMenu(tr("&Właściwości zaznaczenia"));
+    // (lewa reka w rzedzie asdf, jak d w / d s).
+    QMenu* properties_menu = edit_menu->addMenu(tr("&Modyfikuj właściwości zaznaczenia"));
+    QAction* change_type =
+        properties_menu->addAction(tr("Zamień &type…"), this, &MainWindow::change_selected_type);
+    change_type->setShortcut(QKeySequence(QStringLiteral("D, T")));
+    // druga litera jak klawisz rysowania rodzaju, ktory ma powstac: f - polygon, b - polilinia
+    QAction* to_polygon = properties_menu->addAction(tr("Zamień polilinię na pol&ygon"), this,
+                                                     [this] { convert_selected(ObjectKind::Polyline); });
+    to_polygon->setShortcut(QKeySequence(QStringLiteral("D, F")));
+    QAction* to_polyline = properties_menu->addAction(tr("Zamień polygon na &polilinię"), this,
+                                                      [this] { convert_selected(ObjectKind::Polygon); });
+    to_polyline->setShortcut(QKeySequence(QStringLiteral("D, B")));
+    properties_menu->addSeparator();
     QAction* label = properties_menu->addAction(tr("&Label…"), this, &MainWindow::edit_selected_label);
     label->setShortcut(QKeySequence(QStringLiteral("D, E")));
     QMenu* endlevel_menu = properties_menu->addMenu(tr("&EndLevel"));
@@ -421,16 +432,9 @@ void MainWindow::create_actions_and_menus() {
     }
     // operacje na zaznaczonych polygonach i poliliniach
     QAction* objects_separator = tools_menu->addSeparator();
-    QAction* change_type =
-        tools_menu->addAction(tr("Zamień type dla zaznaczenia"), this, &MainWindow::change_selected_type);
-    change_type->setShortcut(QKeySequence(QStringLiteral("D, T")));
     QAction* subtract = tools_menu->addAction(tr("Odejmij polygony"), this, [this] { subtract_polygons(false); });
     QAction* subtract_delete =
         tools_menu->addAction(tr("Odejmij polygony i usuń drugi"), this, [this] { subtract_polygons(true); });
-    QAction* to_polyline = tools_menu->addAction(tr("Zamień polygon na polilinię"), this,
-                                                 [this] { convert_selected(ObjectKind::Polygon); });
-    QAction* to_polygon = tools_menu->addAction(tr("Zamień polilinię na polygon"), this,
-                                                [this] { convert_selected(ObjectKind::Polyline); });
     QAction* viaducts = tools_menu->addAction(tr("Dodaj bojki wiadukt"), this, &MainWindow::add_viaduct_pois);
     QAction* dead_ends = tools_menu->addAction(tr("Dodaj bojki ślepy"), this, &MainWindow::add_dead_end_pois);
     // skroty dwuklawiszowe jak w emacsie, pod lewa reka w rzedzie asdf: d w, d s
@@ -440,20 +444,15 @@ void MainWindow::create_actions_and_menus() {
     connect(tools_menu, &QMenu::aboutToShow, this, [=] {
         const bool polygons = scene_->has_selected(ObjectKind::Polygon);
         const bool polylines = scene_->has_selected(ObjectKind::Polyline);
-        const bool pois = scene_->has_selected(ObjectKind::Poi);
-        change_type->setVisible(polygons || polylines || pois);
         subtract->setVisible(polygons);
         subtract_delete->setVisible(polygons);
-        to_polyline->setVisible(polygons);
-        to_polygon->setVisible(polylines);
         viaducts->setVisible(polylines);
         dead_ends->setVisible(polylines);
-        objects_separator->setVisible(polygons || polylines || pois);
+        objects_separator->setVisible(polygons || polylines);
     });
     // ukryta akcja nie reaguje na skrot - po zamknieciu menu wszystkie znow widoczne
     connect(tools_menu, &QMenu::aboutToHide, this, [=] {
-        for (QAction* act :
-             {change_type, subtract, subtract_delete, to_polyline, to_polygon, viaducts, dead_ends, objects_separator})
+        for (QAction* act : {subtract, subtract_delete, viaducts, dead_ends, objects_separator})
             act->setVisible(true);
     });
     // narzedzie zmienione przez scene (np. zaznaczanie po utworzeniu obiektu) - zaznaczenie akcji

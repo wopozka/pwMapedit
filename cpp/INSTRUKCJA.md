@@ -43,10 +43,10 @@ Edytor map w formacie MP (Polish Format, np. mapy UMP) dla Windows 10/11 64-bit.
 | skopiować całą tabelę Extras zaznaczonego obiektu | **Ctrl+Alt+C** (szczegóły niżej) |
 | cofnąć / ponowić | **Ctrl+Z / Ctrl+Y** (działa dla każdej zmiany) |
 | zmienić typ, nazwę, adres, routing… | panel **Właściwości** po prawej (zaznacz jeden obiekt) |
-| odwrócić kierunek linii | **Edit → Właściwości zaznaczenia → Odwróć polilinię**, klawisze **d**, potem **r**, albo przycisk w panelu Właściwości |
-| ustawić Label, EndLevel albo kierunek wielu obiektom naraz | **Edit → Właściwości zaznaczenia** albo skróty z klawiszem **d** (opis niżej) |
+| odwrócić kierunek linii | **Edit → Modyfikuj właściwości zaznaczenia → Odwróć polilinię**, klawisze **d**, potem **r**, albo przycisk w panelu Właściwości |
+| zmienić Type, Label, EndLevel albo kierunek wielu obiektom naraz | **Edit → Modyfikuj właściwości zaznaczenia** albo skróty z klawiszem **d** (opis niżej) |
 
-### Właściwości zaznaczenia z klawiatury
+### Modyfikowanie właściwości zaznaczenia z klawiatury
 
 Zaznacz obiekty (także kilka, **Ctrl+klik**) i naciśnij **d**, a potem drugi klawisz. Zmiana obejmuje wszystkie
 zaznaczone obiekty, których dotyczy (pozostałe są pomijane), i cofa się jednym **Ctrl+Z**; wynik widać na pasku
@@ -54,6 +54,9 @@ stanu.
 
 | Klawisze | Co robi |
 |---|---|
+| **d t** | **Type**: okienko z przeszukiwaną listą typów (zaznaczone obiekty muszą być jednego rodzaju – szczegóły w rozdziale 7) |
+| **d f** | zamienia zaznaczone **polilinie na polygony** (f jak rysowanie polygonu) |
+| **d b** | zamienia zaznaczone **polygony na polilinie** (b jak rysowanie polilinii) |
 | **d e** | **Label** POI, polilinii i polygonów: okienko przy kursorze. Gdy obiekty mają różne Label, pole jest puste z napisem „(różne)”. Lista podpowiada ostatnio wpisane nazwy (fragment w dowolnym miejscu, np. `wir` → `Żwirki`) – wybierz strzałką i **Enter**. Puste pole usuwa Label; Label2 i Label3 zostają bez zmian |
 | **d 0** … **d 5** | **EndLevel** = podana cyfra, od razu, bez okienka. Obiekt z danymi na wyższym poziomie (np. `Data3`) dostaje EndLevel równy temu poziomowi, żeby nie zniknął – pasek stanu to podaje. **d 0** usuwa EndLevel |
 | **d d** | **kierunek** polilinii (DirIndicator): gdy choć jedna zaznaczona go nie ma – dostają go wszystkie, w przeciwnym razie wszystkie go tracą |
@@ -150,10 +153,10 @@ zmienia się w krzyżyk.
 
 - **Odejmowanie:** zaznacz duży polygon, potem **Ctrl+klik** mniejszy → **Tools → Odejmij polygony**
   (mniejszy wewnątrz → dziura; częściowo → wycięcie). Wariant „i usuń drugi” usuwa też odejmowany.
-- **Zamiana:** zaznacz polygon albo polilinię → **Tools → Zamień polygon na polilinię / polilinię na polygon**
-  (menu Tools pokazuje tylko operacje pasujące do zaznaczenia).
+- **Zamiana:** zaznacz polygon albo polilinię → **Edit → Modyfikuj właściwości zaznaczenia → Zamień polygon na polilinię / polilinię na polygon**
+  albo klawisze **d b** (na polilinię) / **d f** (na polygon).
 - **Zmiana typu wielu obiektów:** zaznacz obiekty jednego rodzaju (same POI, same polilinie albo same polygony)
-  → **Tools → Zamień type dla zaznaczenia** albo klawisze **d**, potem **t**. W okienku wpisz fragment nazwy
+  → **Edit → Modyfikuj właściwości zaznaczenia → Zamień type** albo klawisze **d**, potem **t**. W okienku wpisz fragment nazwy
   albo numeru typu i naciśnij **Enter** (bierze pierwszy pasujący) albo wybierz typ z listy. Jedno **Ctrl+Z**
   cofa zmianę wszystkich obiektów. Przy zaznaczonych obiektach różnych rodzajów pojawia się ostrzeżenie
   i nic się nie zmienia.

@@ -1,4 +1,4 @@
-// Okienko wpisania Label dla zaznaczonych obiektow (Edit -> Właściwości zaznaczenia -> Label, skrot d e):
+// Okienko wpisania Label dla zaznaczonych obiektow (Edit -> Modyfikuj właściwości zaznaczenia -> Label, skrot d e):
 // jedno pole z podpowiedziami ostatnio wpisanych nazw.
 #pragma once
 

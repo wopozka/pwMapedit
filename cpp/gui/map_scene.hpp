@@ -229,11 +229,11 @@ public:
     // Zwraca opis wyniku; changed - czy mapa sie zmienila.
     QString convert_selected(ObjectKind from, bool* changed = nullptr);
     bool has_selected(ObjectKind kind) const;
-    // Tools -> Zamień type dla zaznaczenia: nowy Type dla wszystkich zaznaczonych obiektow (jedna komenda undo,
+    // Edit -> Modyfikuj właściwości zaznaczenia -> Zamień type: nowy Type dla wszystkich zaznaczonych obiektow (jedna komenda undo,
     // obiekty juz majace ten typ sa pomijane); ustawia tez ostatnio uzyty typ ich rodzaju. Wymaga zaznaczenia
     // obiektow jednego rodzaju - inaczej nic nie zmienia. Zwraca liczbe zmienionych obiektow.
     int change_selected_type(long long type);
-    // Wspolna zmiana zaznaczonych obiektow (Edit -> Właściwości zaznaczenia): change dostaje kopie kazdego
+    // Wspolna zmiana zaznaczonych obiektow (Edit -> Modyfikuj właściwości zaznaczenia): change dostaje kopie kazdego
     // zaznaczonego obiektu rodzaju z kinds (inne sa pomijane); obiekty, ktorych rekord MP sie nie zmienil, sa
     // pomijane. Wszystko jedna komenda undo o opisie "text (N obiektów)". Zwraca liczbe zmienionych obiektow.
     int change_selected(const std::vector<ObjectKind>& kinds, const QString& text,

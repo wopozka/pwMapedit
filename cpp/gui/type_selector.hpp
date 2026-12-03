@@ -1,5 +1,5 @@
 // Wybor typu (Type) obiektu z listy: TypeComboBox (panel wlasciwosci i okno zmiany typu) i ChangeTypeDialog
-// (Tools -> Zamień type dla zaznaczenia).
+// (Edit -> Modyfikuj właściwości zaznaczenia -> Zamień type).
 #pragma once
 
 #include <QComboBox>

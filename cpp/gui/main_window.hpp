@@ -99,14 +99,14 @@ private slots:
     void merge_polylines();
     void subtract_polygons(bool delete_second);
     void convert_selected(ObjectKind from);
-    // Tools -> Zamień type dla zaznaczenia (D, T): okno wyboru typu dla zaznaczonych obiektow jednego rodzaju;
+    // Edit -> Modyfikuj właściwości zaznaczenia -> Zamień type (D, T): okno wyboru typu dla zaznaczonych obiektow jednego rodzaju;
     // przy roznych rodzajach - ostrzezenie i bez zmian.
     void change_selected_type();
     // Tools -> Dodaj bojki wiadukt (MapScene::add_viaduct_pois); bez zmian - okno z informacja.
     void add_viaduct_pois();
     // Tools -> Dodaj bojki ślepy (MapScene::add_dead_end_pois); bez zmian - okno z informacja.
     void add_dead_end_pois();
-    // Edit -> Właściwości zaznaczenia (skroty d e, d 0-5, d d, d r): zmiany wszystkich zaznaczonych obiektow
+    // Edit -> Modyfikuj właściwości zaznaczenia (skroty d e, d 0-5, d d, d r): zmiany wszystkich zaznaczonych obiektow
     // jedna komenda undo; wynik na pasku stanu.
     void edit_selected_label();
     void set_selected_endlevel(int level);

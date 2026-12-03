@@ -232,7 +232,7 @@ Różnice względem Pythona (celowe):
 - Stos undo/redo (Edit → Undo/Redo, `Ctrl+Z`/`Ctrl+Y`, przyciski na pasku), gwiazdka w tytule przy niezapisanych zmianach.
 - Przesuwanie zaznaczonych obiektów lewym przyciskiem (POI, polilinie, polygony); przesuwany jest pokazywany poziom Data.
 - Usuwanie zaznaczonych obiektów (`Delete`, Edit → Usuń); zapis pomija usunięte obiekty.
-- Odwracanie zaznaczonych polilinii (Edit → Właściwości zaznaczenia → Odwróć polilinię, d r), razem z numeracją adresową.
+- Odwracanie zaznaczonych polilinii (Edit → Modyfikuj właściwości zaznaczenia → Odwróć polilinię, d r), razem z numeracją adresową.
 
 Komendy (`gui/commands.*`) zmieniają tylko dane obiektu w `MapData`, a element sceny przebudowuje się z danych
 (`MapObjectItem::refresh`). Obiekt jest wskazywany indeksem w `MapData`; usunięcie tylko oznacza obiekt jako
@@ -404,8 +404,8 @@ Windows i Linuksie; `-DPWM_SYSTEM_CLIPPER2=ON` używa biblioteki systemowej. `Ma
 
 ### Zamiana polygon ↔ polilinia (nowa funkcja)
 
-Tools → „Zamień polygon na polilinię” / „Zamień polilinię na polygon” - menu Tools pokazuje tylko operacje pasujące
-do zaznaczenia (odejmowanie i zamiana na polilinię przy polygonach, zamiana na polygon przy poliliniach). Zamieniane są
+Edit → Modyfikuj właściwości zaznaczenia → „Zamień polygon na polilinię” (d b) / „Zamień polilinię na polygon” (d f).
+Zamieniane są
 wszystkie zaznaczone obiekty danego rodzaju, jedną komendą undo: nowy obiekt ma te same właściwości (etykiety, komentarz,
 Extras, EndLevel) i geometrię na wszystkich poziomach, typ ostatnio użyty dla docelowego rodzaju; stary obiekt jest usuwany.
 - polygon → polilinia: każda część staje się zamkniętą linią (pierwszy węzeł powtórzony na końcu);

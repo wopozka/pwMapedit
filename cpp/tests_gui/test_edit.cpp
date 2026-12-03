@@ -3418,26 +3418,21 @@ void EditTests::change_type_of_selection() {
     QVERIFY(loaded.wait(10000));
     MapScene* scene = w.scene();
     QUndoStack* stack = scene->undo_stack();
-    QMenu* tools = nullptr;
+    // Edit -> Modyfikuj właściwości zaznaczenia (tylko tam - bez dubla w Tools)
+    QMenu* properties = nullptr;
     for (QMenu* m : w.findChildren<QMenu*>())
-        if (m->title() == "&Tools" || m->title() == "Tools") tools = m;
-    QVERIFY(tools);
+        if (m->title() == "&Modyfikuj właściwości zaznaczenia") properties = m;
+    QVERIFY(properties);
     QAction* action = nullptr;
-    for (QAction* act : tools->actions())
-        if (act->text() == "Zamień type dla zaznaczenia") action = act;
-    QVERIFY(action);
+    int found = 0;
+    for (QAction* act : w.findChildren<QAction*>())
+        if (act->text().startsWith("Zamień &type")) {
+            action = act;
+            ++found;
+        }
+    QCOMPARE(found, 1);
+    QVERIFY(properties->actions().contains(action));
     QCOMPARE(action->shortcut(), QKeySequence(QStringLiteral("D, T")));
-
-    // bez zaznaczenia opcja niewidoczna, z zaznaczeniem (takze samego POI) widoczna
-    emit tools->aboutToShow();
-    QVERIFY(!action->isVisible());
-    emit tools->aboutToHide();
-    QVERIFY(action->isVisible());  // po zamknieciu menu skrot znow dziala
-    scene->item_for_object(2)->graphics_item()->setSelected(true);
-    emit tools->aboutToShow();
-    QVERIFY(action->isVisible());
-    emit tools->aboutToHide();
-    scene->clearSelection();
 
     auto type_of = [&](size_t i) { return *scene->map()->objects()[i].type; };
     // Dziala na oknie wyboru typu: exec pokazuje okno modalne od razu, a timer odpala w jego petli zdarzen.
@@ -3520,7 +3515,7 @@ void EditTests::selection_property_shortcuts() {
                 "[POI]\nType=0x2800\nLabel=Stara\nData0=(52.10050,21.00100)\n[END]\n\n"
                 "[POLYLINE]\nType=0x6\nData0=(52.10000,21.00000),(52.10000,21.00300)\n"
                 "Data3=(52.10000,21.00000),(52.10000,21.00300)\n[END]\n\n"
-                "[POLYLINE]\nType=0x6\nDirIndicator=1\nData0=(52.09900,21.00150),(52.10100,21.00150)\n[END]\n\n"
+                "[POLYLINE]\nType=0x6\nDirIndicator=1\nData0=(52.09900,21.00150),(52.10000,21.00200),(52.10100,21.00150)\n[END]\n\n"
                 "[POLYGON]\nType=0x4e\nData0=(52.09900,21.00000),(52.09900,21.00100),(52.09950,21.00100)\n[END]\n\n");
     }
     MainWindow w(MapStyles::find_icons_dir());
@@ -3648,6 +3643,26 @@ void EditTests::selection_property_shortcuts() {
     keys(Qt::Key_D, Qt::Key_E);
     QVERIFY(dialog_seen);
     QVERIFY(!obj(0).label1);
+
+    // d b: polygon -> polilinia, d f: polilinia -> polygon (druga litera jak klawisz rysowania)
+    auto count_kind = [&](ObjectKind kind) {
+        int n = 0;
+        for (const MapObject& o : map->objects())
+            if (!o.deleted && o.kind() == kind) ++n;
+        return n;
+    };
+    scene->clearSelection();
+    scene->item_for_object(3)->graphics_item()->setSelected(true);
+    keys(Qt::Key_D, Qt::Key_B);
+    QCOMPARE(count_kind(ObjectKind::Polygon), 0);
+    QCOMPARE(count_kind(ObjectKind::Polyline), 3);
+    stack->undo();
+    QCOMPARE(count_kind(ObjectKind::Polygon), 1);
+    scene->clearSelection();
+    scene->item_for_object(2)->graphics_item()->setSelected(true);
+    keys(Qt::Key_D, Qt::Key_F);
+    QCOMPARE(count_kind(ObjectKind::Polygon), 2);
+    QCOMPARE(count_kind(ObjectKind::Polyline), 1);
     stack->setClean();
 }
 
