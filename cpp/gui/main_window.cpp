@@ -197,7 +197,6 @@ void MainWindow::create_actions_and_menus() {
     });
     copy_extras->setShortcut(QKeySequence(tr("Ctrl+Alt+C")));
     edit_menu->addSeparator();
-    QAction* reverse = edit_menu->addAction(tr("&Odwróć polilinię"), this, &MainWindow::reverse_selected_polylines);
     // Wlasciwosci zaznaczonych obiektow bez przeklikiwania panelu: skroty dwuklawiszowe z prefiksem d
     // (lewa reka w rzedzie asdf, jak d t / d w / d s).
     QMenu* properties_menu = edit_menu->addMenu(tr("&Właściwości zaznaczenia"));
@@ -212,8 +211,9 @@ void MainWindow::create_actions_and_menus() {
     QAction* direction =
         properties_menu->addAction(tr("&Kierunek (DirIndicator) wł./wył."), this, &MainWindow::toggle_selected_direction);
     direction->setShortcut(QKeySequence(QStringLiteral("D, D")));
+    QAction* reverse =
+        properties_menu->addAction(tr("&Odwróć polilinię"), this, &MainWindow::reverse_selected_polylines);
     reverse->setShortcut(QKeySequence(QStringLiteral("D, R")));
-    properties_menu->addAction(reverse);
     split_action_ = edit_menu->addAction(tr("&Podziel polilinię w węźle"), scene_, &MapScene::split_at_active_grip);
     merge_action_ = edit_menu->addAction(tr("Połą&cz polilinie"), this, &MainWindow::merge_polylines);
     // Insert w trybie edycji wezlow: nowy wezel pod kursorem (jak w Pythonie)

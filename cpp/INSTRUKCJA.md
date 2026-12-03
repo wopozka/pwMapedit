@@ -43,7 +43,7 @@ Edytor map w formacie MP (Polish Format, np. mapy UMP) dla Windows 10/11 64-bit.
 | skopiować całą tabelę Extras zaznaczonego obiektu | **Ctrl+Alt+C** (szczegóły niżej) |
 | cofnąć / ponowić | **Ctrl+Z / Ctrl+Y** (działa dla każdej zmiany) |
 | zmienić typ, nazwę, adres, routing… | panel **Właściwości** po prawej (zaznacz jeden obiekt) |
-| odwrócić kierunek linii | **Edit → Odwróć polilinię**, klawisze **d**, potem **r**, albo przycisk w panelu Właściwości |
+| odwrócić kierunek linii | **Edit → Właściwości zaznaczenia → Odwróć polilinię**, klawisze **d**, potem **r**, albo przycisk w panelu Właściwości |
 | ustawić Label, EndLevel albo kierunek wielu obiektom naraz | **Edit → Właściwości zaznaczenia** albo skróty z klawiszem **d** (opis niżej) |
 
 ### Właściwości zaznaczenia z klawiatury

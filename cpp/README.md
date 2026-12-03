@@ -232,7 +232,7 @@ Różnice względem Pythona (celowe):
 - Stos undo/redo (Edit → Undo/Redo, `Ctrl+Z`/`Ctrl+Y`, przyciski na pasku), gwiazdka w tytule przy niezapisanych zmianach.
 - Przesuwanie zaznaczonych obiektów lewym przyciskiem (POI, polilinie, polygony); przesuwany jest pokazywany poziom Data.
 - Usuwanie zaznaczonych obiektów (`Delete`, Edit → Usuń); zapis pomija usunięte obiekty.
-- Odwracanie zaznaczonych polilinii (Edit → Odwróć polilinię), razem z numeracją adresową.
+- Odwracanie zaznaczonych polilinii (Edit → Właściwości zaznaczenia → Odwróć polilinię, d r), razem z numeracją adresową.
 
 Komendy (`gui/commands.*`) zmieniają tylko dane obiektu w `MapData`, a element sceny przebudowuje się z danych
 (`MapObjectItem::refresh`). Obiekt jest wskazywany indeksem w `MapData`; usunięcie tylko oznacza obiekt jako
