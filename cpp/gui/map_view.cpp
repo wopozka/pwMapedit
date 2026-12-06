@@ -8,6 +8,7 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "map_items.hpp"
 #include "map_scene.hpp"
@@ -102,6 +103,34 @@ void MapView::zoom_out() {
     setInteractive(false);
     set_map_scale(0.9);
     scale(0.9, 0.9);
+    setInteractive(true);
+    update_ruler(true);
+    update_status(false);
+    emit view_changed();
+}
+
+void MapView::show_scene_rect(const QRectF& rect, double min_scale_denominator) {
+    if (!scene()) return;
+    const QRectF visible = mapToScene(viewport()->rect()).boundingRect();
+    if (visible.isEmpty()) return;
+    // powiekszenie, przy ktorym prostokat (z marginesem 20% z kazdej strony) wypelnia widok
+    const double w = rect.width() * 1.4;
+    const double h = rect.height() * 1.4;
+    double factor = std::numeric_limits<double>::infinity();
+    if (w > 0) factor = visible.width() / w;
+    if (h > 0) factor = std::min(factor, visible.height() / h);
+    // nie blizej niz 1:min_scale_denominator - skala linijki jest odwrotnie proporcjonalna do powiekszenia;
+    // punkt (prostokat bez rozmiaru) dostaje dokladnie te skale
+    if (ruler_ && ruler_->map_scale() > 0) {
+        const double max_factor = ruler_->map_scale() / min_scale_denominator;
+        factor = std::min(factor, max_factor);
+    }
+    setInteractive(false);
+    if (std::isfinite(factor) && factor > 0) {
+        set_map_scale(factor);
+        scale(factor, factor);
+    }
+    centerOn(rect.center());
     setInteractive(true);
     update_ruler(true);
     update_status(false);

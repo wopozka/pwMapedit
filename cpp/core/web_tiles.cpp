@@ -15,6 +15,8 @@ constexpr double ZOOM_LEVEL_VS_SCALE[] = {500000000, 250000000, 150000000, 70000
                                           35000,     15000,     8000,      4000,     2000,     1000,     500};
 
 constexpr double PI = 3.14159265358979323846;
+// Promien kuli w EPSG:3857 (Web Mercator).
+constexpr double WEB_MERCATOR_R = 6378137.0;
 
 }  // namespace
 
@@ -23,13 +25,19 @@ const char* layer_name(Layer layer) {
         case Layer::Osm: return "OSM";
         case Layer::GeoportalOrto: return "Geoportal";
         case Layer::GoogleOrto: return "Google";
+        case Layer::GeoportalParcels: return "Dzialki";
     }
     return "";
 }
 
-const char* extension(Layer layer) { return layer == Layer::Osm ? ".png" : ".jpg"; }
+const char* extension(Layer layer) {
+    return layer == Layer::Osm || layer == Layer::GeoportalParcels ? ".png" : ".jpg";
+}
 
 int max_zoom(Layer layer) { return layer == Layer::Osm ? 19 : 20; }
+
+// KIEG rysuje dzialki do skali 1:10000 (MaxScaleDenominator warstwy "dzialki"); zoom 16 to skale 1:8000-1:15000.
+int min_zoom(Layer layer) { return layer == Layer::GeoportalParcels ? 16 : 0; }
 
 int zoom_from_scale(Layer layer, double scale) {
     if (scale >= ZOOM_LEVEL_VS_SCALE[0]) return 0;
@@ -99,6 +107,20 @@ std::string tile_url(Layer layer, int zoom, int xtile, int ytile) {
                    "Raster&STYLES=&EXCEPTIONS=xml&WIDTH=256&HEIGHT=256&"
                    "BBOX=" + py::format_fixed(rb_lat, 5) + "," + py::format_fixed(lt_lon, 5) + "," +
                    py::format_fixed(lt_lat, 5) + "," + py::format_fixed(rb_lon, 5) + "&CRS=EPSG:4326&SERVICE=WMS";
+        }
+        case Layer::GeoportalParcels: {
+            // BBOX w EPSG:3857 - kafelek slippy map dokladnie, bez znieksztalcen jak przy EPSG:4326
+            const double n = static_cast<double>(1LL << zoom);
+            const double world = 2 * PI * WEB_MERCATOR_R;
+            const double minx = xtile / n * world - PI * WEB_MERCATOR_R;
+            const double maxx = (xtile + 1) / n * world - PI * WEB_MERCATOR_R;
+            const double maxy = PI * WEB_MERCATOR_R - ytile / n * world;
+            const double miny = PI * WEB_MERCATOR_R - (ytile + 1) / n * world;
+            return "https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaEwidencjiGruntow"
+                   "?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=dzialki,numery_dzialek&STYLES="
+                   "&FORMAT=image/png&TRANSPARENT=TRUE&WIDTH=256&HEIGHT=256&CRS=EPSG:3857&BBOX=" +
+                   py::format_fixed(minx, 2) + "," + py::format_fixed(miny, 2) + "," + py::format_fixed(maxx, 2) +
+                   "," + py::format_fixed(maxy, 2);
         }
     }
     return {};

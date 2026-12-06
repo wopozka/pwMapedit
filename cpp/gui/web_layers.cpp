@@ -23,7 +23,7 @@ constexpr int MAX_TILES = 400;
 }  // namespace
 
 WebLayers::WebLayers(MapView* view, QObject* parent)
-    : QObject(parent), view_(view), network_(new QNetworkAccessManager(this)) {
+    : QObject(parent), view_(view), z_value_(WEB_LAYER_Z_VALUE), network_(new QNetworkAccessManager(this)) {
     cache_dir_ = QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath("weblayers");
     url_provider_ = [](web::Layer layer, int zoom, int x, int y) {
         return QUrl(QString::fromStdString(web::tile_url(layer, zoom, x, y)));
@@ -90,6 +90,7 @@ void WebLayers::update_now() {
         remove_tiles();
         zoom_ = zoom;
     }
+    if (zoom < web::min_zoom(*layer_)) return;  // w tej skali warstwa nie ma tresci (np. dzialki)
     std::vector<web::Tile> tiles =
         web::tiles_for_area(lt_geo.latitude, lt_geo.longitude, rb_geo.latitude, rb_geo.longitude, zoom);
     if (tiles.size() > static_cast<size_t>(MAX_TILES)) tiles.resize(MAX_TILES);
@@ -123,7 +124,7 @@ bool WebLayers::add_tile_item(const web::Tile& tile, const QString& key, const Q
     auto* item = new QGraphicsPixmapItem(pixmap);
     item->setPos(p1.x, p1.y);
     item->setScale((p2.x - p1.x) / pixmap.width());
-    item->setZValue(WEB_LAYER_Z_VALUE);
+    item->setZValue(z_value_);
     item->setAcceptedMouseButtons(Qt::NoButton);
     item->setTransformationMode(Qt::SmoothTransformation);
     scene->addItem(item);

@@ -46,6 +46,9 @@ public:
     // Adres kafelka (domyslnie web::tile_url); testy podstawiaja plik lokalny.
     void set_url_provider(std::function<QUrl(web::Layer, int, int, int)> provider) { url_provider_ = std::move(provider); }
 
+    // Polozenie kafelkow nad/pod innymi warstwami (domyslnie pod wszystkimi obiektami mapy).
+    void set_z_value(double z) { z_value_ = z; }
+
     int zoom() const { return zoom_; }
     int tile_count() const { return static_cast<int>(items_.size()); }
     int pending_downloads() const { return static_cast<int>(downloads_.size()); }
@@ -63,6 +66,7 @@ private:
     MapView* view_;
     std::optional<web::Layer> layer_;
     int zoom_ = -1;
+    double z_value_;
     QString cache_dir_;
     std::function<QUrl(web::Layer, int, int, int)> url_provider_;
     QHash<QString, QGraphicsPixmapItem*> items_;  // klucz: sciezka wzgledna kafelka

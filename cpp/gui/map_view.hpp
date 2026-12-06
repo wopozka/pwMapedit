@@ -35,6 +35,9 @@ public:
     double map_scale() const { return map_scale_; }
     void zoom_in();
     void zoom_out();
+    // Pokazuje prostokat sceny na srodku widoku, powiekszajac/pomniejszajac tak, by sie miescil (z marginesem),
+    // ale nie blizej niz 1:min_scale_denominator (mala dzialka nie wypelnia calego ekranu).
+    void show_scene_rect(const QRectF& rect, double min_scale_denominator = 1000);
 
     QPointF current_scene_mouse_coords() const { return scene_mouse_; }
     // Pozycja kursora na mapie (brak, gdy kursor jeszcze nie byl nad mapa).

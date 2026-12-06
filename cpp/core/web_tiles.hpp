@@ -8,7 +8,9 @@
 
 namespace pwm::web {
 
-enum class Layer { Osm = 0, GeoportalOrto = 1, GoogleOrto = 2 };
+// GeoportalParcels: granice i numery dzialek ewidencyjnych (KIEG, przezroczysty PNG) - nakladka nad podkladem,
+// nie podklad; serwer rysuje dzialki dopiero w duzych skalach (min_zoom).
+enum class Layer { Osm = 0, GeoportalOrto = 1, GoogleOrto = 2, GeoportalParcels = 3 };
 
 struct Tile {
     int x = 0;
@@ -17,9 +19,11 @@ struct Tile {
     double right_bott_lat = 0, right_bott_lon = 0;
 };
 
-const char* layer_name(Layer layer);  // "OSM", "Geoportal", "Google"
+const char* layer_name(Layer layer);  // "OSM", "Geoportal", "Google", "Dzialki" (tez katalog pamieci podrecznej)
 const char* extension(Layer layer);   // ".png" / ".jpg"
 int max_zoom(Layer layer);
+// Najmniejszy zoom, dla ktorego warstwa ma tresc (ponizej kafelki nie sa pobierane).
+int min_zoom(Layer layer);
 
 // create_zoom_from_scale: zoom kafelkow dla mianownika skali mapy (1:scale).
 int zoom_from_scale(Layer layer, double scale);

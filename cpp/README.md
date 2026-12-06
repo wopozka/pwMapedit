@@ -153,6 +153,7 @@ katalogu, a na końcu w katalogu `icons/` repozytorium (ścieżka wkompilowana).
 | `gui/gpx_reader.*`, `gui/gps_layers.*`, `gui/gps_dock.*` | (nowe) czytnik GPX, ślady na scenie, panel „Ślady GPS” |
 | `core/web_tiles.*` | `web_layers.py` (kafelki: zoom ze skali, numery kafelków, adresy OSM/Geoportal/Google) |
 | `gui/web_layers.*` | warstwy WWW z `mapRender.py`/`mapCanvas.py` (pobieranie w tle, kafelki na scenie) |
+| `core/search.*`, `gui/search_dialogs.*` | (nowe) Edit → Szukaj: działki (ULDK GUGiK), adresy (UUG GUGiK), ulice w mapie; okna i podświetlenie wyniku |
 | `gui/type_names.*` | `icons/icons_names.py`, `type_aliases.py`, `line_polygon_names.py` (generowane przez `tools/gen_type_names.py`) |
 | `gui/map_scene.*` | `mapCanvas.py` |
 | `gui/map_view.*` | `mapRender.py` |
@@ -352,6 +353,11 @@ wyszły poza widok przed pobraniem, nie są pobierane.
 Matematyka kafelków (`core/web_tiles.*`) jest bez Qt; testy porównują z wartościami policzonymi oryginalnym
 `web_layers.py`. Test GUI pobiera kafelki z lokalnego pliku (bez sieci). Zrzut z podkładem:
 `pwmapedit plik.mp --screenshot x.png --weblayer osm|geoportal|google`.
+
+Nakładka **Weblayers → Działki (Geoportal)** (nowa, bez odpowiednika w Pythonie): drugi obiekt `WebLayers`
+z warstwą `GeoportalParcels` - WMS KIEG (`dzialki,numery_dzialek`, przezroczysty PNG, BBOX w EPSG:3857, czyli
+dokładnie kafelek slippy map), włączana niezależnie od podkładu, z-value -999 (nad podkładem, pod obiektami).
+Poniżej zoomu 16 (`web::min_zoom`) kafelki nie są pobierane - serwer rysuje działki do skali 1:10 000.
 
 Różnice względem Pythona (celowe):
 - Pamięć podręczna kafelków jest trwała (`<cache użytkownika>/weblayers`, na Windows w `%LOCALAPPDATA%`);

@@ -72,6 +72,7 @@ void MapScene::clear_map() {
     decorated_.clear();
     active_grip_.reset();
     highlight_path(QPainterPath(), false);
+    set_search_highlight(QPainterPath(), false);  // wspolrzedne zaleza od projekcji mapy
     delete snap_indicator_;
     snap_indicator_ = nullptr;
     end_rotation();
@@ -950,6 +951,50 @@ void MapScene::highlight_path(const QPainterPath& path, bool polygon) {
     highlight_->setOpacity(0.5);
     addItem(highlight_);
     for (QGraphicsView* view : views()) view->ensureVisible(highlight_);
+}
+
+void MapScene::set_search_highlight(const QPainterPath& path, bool polygon) {
+    delete search_highlight_;
+    search_highlight_ = nullptr;
+    if (path.isEmpty()) return;
+    search_highlight_ = new QGraphicsPathItem(path);
+    QPen pen(QColor(0, 90, 255));
+    pen.setWidth(4);
+    pen.setCosmetic(true);
+    pen.setJoinStyle(Qt::RoundJoin);
+    search_highlight_->setPen(pen);
+    if (polygon) search_highlight_->setBrush(QColor(0, 90, 255, 50));
+    search_highlight_->setZValue(HIGHLIGHTED_POLY_Z_VAL);
+    search_highlight_->setOpacity(0.8);
+    search_highlight_->setAcceptedMouseButtons(Qt::NoButton);  // klikniecia ida do obiektow pod spodem
+    addItem(search_highlight_);
+}
+
+void MapScene::set_search_marker(const QPointF& pos) {
+    // kolko o promieniu 14 px z krzyzykiem - w pikselach ekranu (ItemIgnoresTransformations)
+    QPainterPath path;
+    path.addEllipse(QPointF(0, 0), 14, 14);
+    path.moveTo(-22, 0);
+    path.lineTo(-6, 0);
+    path.moveTo(6, 0);
+    path.lineTo(22, 0);
+    path.moveTo(0, -22);
+    path.lineTo(0, -6);
+    path.moveTo(0, 6);
+    path.lineTo(0, 22);
+    set_search_highlight(path, false);
+    search_highlight_->setFlag(QGraphicsItem::ItemIgnoresTransformations);
+    search_highlight_->setPos(pos);
+    search_highlight_->setBrush(QColor(0, 90, 255, 40));
+    search_highlight_->setOpacity(1.0);
+}
+
+QRectF MapScene::search_highlight_rect() const {
+    if (!search_highlight_) return QRectF();
+    // znacznik: sam punkt (jego rozmiar jest w pikselach, nie w jednostkach sceny)
+    if (search_highlight_->flags() & QGraphicsItem::ItemIgnoresTransformations)
+        return QRectF(search_highlight_->pos(), QSizeF(0, 0));
+    return search_highlight_->path().boundingRect();
 }
 
 void MapScene::request_node_move(size_t obj, int level, size_t poly, size_t node, const QPointF& pos) {

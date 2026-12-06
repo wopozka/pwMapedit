@@ -6,6 +6,8 @@
 #include <QDialog>
 #include <optional>
 
+class QLabel;
+
 #include "map_object.hpp"
 
 namespace pwm::gui {
@@ -45,6 +47,8 @@ public:
 
     TypeComboBox* type_selector() const { return type_; }
     std::optional<long long> chosen_type() const { return type_->current_type(); }
+    // Inny tytul i opis okna (np. typ nowych polilinii z ulicy znalezionej w Edit -> Szukaj).
+    void set_texts(const QString& title, const QString& label);
 
     void accept() override;
 
@@ -53,6 +57,7 @@ protected:
 
 private:
     TypeComboBox* type_ = nullptr;
+    QLabel* label_ = nullptr;
 };
 
 }  // namespace pwm::gui

@@ -66,3 +66,15 @@ TEST(web_tile_url_geoportal_locale) {
     std::setlocale(LC_NUMERIC, old.c_str());
     CHECK(url.find("&BBOX=52.15708,20.99487,52.16045,21.00037&") != std::string::npos);
 }
+
+TEST(web_tile_url_parcels) {
+    // KIEG: BBOX kafelka w EPSG:3857 (zgodny z siatka slippy map), PNG z przezroczystoscia
+    const std::string url = tile_url(Layer::GeoportalParcels, 18, 145367, 88742);
+    CHECK_EQ(url, std::string("https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaEwidencjiGruntow"
+                              "?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=dzialki,numery_dzialek&STYLES="
+                              "&FORMAT=image/png&TRANSPARENT=TRUE&WIDTH=256&HEIGHT=256&CRS=EPSG:3857"
+                              "&BBOX=2185334.64,6471005.94,2185487.51,6471158.81"));
+    CHECK_EQ(tile_path(Layer::GeoportalParcels, 18, 1, 2), std::string("Dzialki/18/1/2.png"));
+    CHECK_EQ(min_zoom(Layer::GeoportalParcels), 16);
+    CHECK_EQ(min_zoom(Layer::Osm), 0);
+}

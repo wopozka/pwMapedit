@@ -260,6 +260,15 @@ public:
     QString add_dead_end_pois(bool* changed = nullptr);
     // Podswietlenie czesci obiektu wybranej w panelu (karta Elements); pusta sciezka zdejmuje podswietlenie.
     void highlight_path(const QPainterPath& path, bool polygon);
+    // Wynik wyszukiwania (Edit -> Szukaj): niebieski obrys (polygon z lekkim wypelnieniem) nad obiektami. Niezalezny
+    // od highlight_path - zmiana zaznaczenia go nie zdejmuje; znika przy kolejnym wyszukiwaniu, Esc i nowej mapie.
+    // Nie nalezy do mapy (nie trafia do pliku ani do undo). Pusta sciezka zdejmuje podswietlenie.
+    void set_search_highlight(const QPainterPath& path, bool polygon);
+    // Wynik wyszukiwania w punkcie (adres, miejscowosc): znacznik o stalym rozmiarze na ekranie (kolko z krzyzykiem),
+    // zastepuje set_search_highlight i jest zdejmowany tak samo.
+    void set_search_marker(const QPointF& pos);
+    bool has_search_highlight() const { return search_highlight_ != nullptr; }
+    QRectF search_highlight_rect() const;
     void request_node_move(size_t obj, int level, size_t poly, size_t node, const QPointF& pos);
     void request_node_removal(size_t obj, int level, size_t poly, size_t node);
     void request_split(size_t obj, int level, size_t poly, size_t node);
@@ -316,6 +325,7 @@ private:
     GripItem* hovered_grip_ = nullptr;
     std::optional<GripRef> active_grip_;
     QGraphicsPathItem* highlight_ = nullptr;
+    QGraphicsPathItem* search_highlight_ = nullptr;
     QGraphicsEllipseItem* snap_indicator_ = nullptr;
     RoadCasingLayer* road_casing_ = nullptr;
     AnnotationLayer* annotation_layer_ = nullptr;

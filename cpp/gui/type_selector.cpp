@@ -88,6 +88,11 @@ std::optional<long long> TypeComboBox::current_type() const {
 }
 
 // ---------------------------------------------------------------- ChangeTypeDialog
+void ChangeTypeDialog::set_texts(const QString& title, const QString& label) {
+    setWindowTitle(title);
+    label_->setText(label);
+}
+
 ChangeTypeDialog::ChangeTypeDialog(ObjectKind kind, std::optional<long long> type, int count,
                                    const MapStyles* styles, QWidget* parent)
     : QDialog(parent) {
@@ -99,7 +104,8 @@ ChangeTypeDialog::ChangeTypeDialog(ObjectKind kind, std::optional<long long> typ
         case ObjectKind::Polyline: what = tr("polilinie"); break;
         default: what = tr("polygony"); break;
     }
-    box->addWidget(new QLabel(tr("Nowy Type dla zaznaczonych obiektów (%1: %2):").arg(what).arg(count), this));
+    label_ = new QLabel(tr("Nowy Type dla zaznaczonych obiektów (%1: %2):").arg(what).arg(count), this);
+    box->addWidget(label_);
     type_ = new TypeComboBox(this);
     type_->set_kind(kind, styles);
     type_->set_type(type);

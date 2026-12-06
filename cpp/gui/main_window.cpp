@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPainterPath>
 #include <QMimeData>
 #include <QProgressBar>
 #include <QSaveFile>
@@ -47,6 +48,7 @@
 #include "map_view.hpp"
 #include "properties_dock.hpp"
 #include "type_selector.hpp"
+#include "search_dialogs.hpp"
 #include "web_layers.hpp"
 #include "gps_dock.hpp"
 #include "gps_layers.hpp"
@@ -114,6 +116,13 @@ MainWindow::MainWindow(const QString& icons_dir, QWidget* parent)
 
     web_layers_ = new WebLayers(view_, this);
     connect(view_, &MapView::view_changed, web_layers_, &WebLayers::update);
+    // dzialki nad podkladem (np. ortofotomapa), ale pod obiektami mapy
+    parcel_layer_ = new WebLayers(view_, this);
+    parcel_layer_->set_z_value(-999);
+    connect(view_, &MapView::view_changed, parcel_layer_, &WebLayers::update);
+    search_ = new Search(this, scene_, view_, [this]() -> const Projection* {
+        return map_ ? &map_->projection() : default_projection_.get();
+    });
 
     properties_ = new PropertiesDock(scene_, this);
     addDockWidget(Qt::RightDockWidgetArea, properties_);
@@ -153,6 +162,7 @@ MainWindow::~MainWindow() {
     view_->set_ruler(nullptr);
     view_->setScene(nullptr);
     web_layers_->clear();
+    parcel_layer_->clear();
     gps_layers_->clear_items();
     scene_->clear_map();
 }
@@ -239,6 +249,23 @@ void MainWindow::create_actions_and_menus() {
     edit_menu->addSeparator();
     QAction* go_to = edit_menu->addAction(tr("&Idź do współrzędnych"), this, &MainWindow::go_to_position);
     go_to->setShortcut(QKeySequence(tr("Ctrl+G")));
+    // Szukaj: dzialki (usluga ULDK GUGiK) i ulice w mapie; wynik podswietlony, Esc zdejmuje podswietlenie
+    QMenu* search_menu = edit_menu->addMenu(tr("&Szukaj"));
+    QAction* find_street = search_menu->addAction(tr("&Ulicy…"), search_, &Search::search_street);
+    find_street->setShortcut(QKeySequence(tr("Ctrl+F")));
+    QAction* find_parcel = search_menu->addAction(tr("&Działki…"), search_, &Search::search_parcel);
+    find_parcel->setShortcut(QKeySequence(tr("Ctrl+Shift+F")));
+    QAction* find_address = search_menu->addAction(tr("&Adresu…"), search_, &Search::search_address);
+    find_address->setShortcut(QKeySequence(tr("Ctrl+Shift+A")));
+    search_menu->addSeparator();
+    // tylko dla ulicy znalezionej przez Szukaj adresu (UUG) - dopoki jest podswietlona
+    QAction* street_to_polyline =
+        search_menu->addAction(tr("Utwórz &polilinię z ulicy"), search_, &Search::convert_street_to_polylines);
+    connect(search_menu, &QMenu::aboutToShow, this,
+            [this, street_to_polyline] { street_to_polyline->setEnabled(search_->can_convert_street()); });
+    // po zamknieciu menu znow aktywna - inaczej stan z ostatniego otwarcia menu blokowalby wywolanie
+    connect(search_menu, &QMenu::aboutToHide, this, [street_to_polyline] { street_to_polyline->setEnabled(true); });
+    connect(search_, &Search::message, this, &MainWindow::show_message);
 
     QMenu* view_menu = menuBar()->addMenu(tr("&View"));
     view_menu->addAction(tr("&Zoom in"), view_, &MapView::zoom_in);
@@ -394,6 +421,14 @@ void MainWindow::create_actions_and_menus() {
         if (act) act->trigger();
     });
     toggle->setShortcut(QKeySequence(tr("e")));
+    web_menu->addSeparator();
+    // nakladka niezalezna od podkladu - mozna ja wlaczyc np. na ortofotomapie
+    parcel_layer_action_ = web_menu->addAction(tr("&Działki (Geoportal)"));
+    parcel_layer_action_->setCheckable(true);
+    parcel_layer_action_->setToolTip(tr("Granice i numery działek ewidencyjnych (KIEG), widoczne od skali ok. 1:15000"));
+    connect(parcel_layer_action_, &QAction::toggled, this, [this](bool on) {
+        parcel_layer_->set_layer(on ? std::optional<web::Layer>(web::Layer::GeoportalParcels) : std::nullopt);
+    });
 
     QMenu* tools_menu = menuBar()->addMenu(tr("&Tools"));
     tools_group_ = new QActionGroup(this);
@@ -577,6 +612,7 @@ void MainWindow::file_loaded() {
     timer.start();
     view_->creation_cancel();  // podglad rysowanego obiektu jest elementem sceny
     web_layers_->clear();      // kafelki tez (i ich polozenie zalezy od projekcji nowej mapy)
+    parcel_layer_->clear();
     gps_layers_->clear_items();  // slady zostaja wczytane, ich elementy powstana w ukladzie nowej mapy
     scene_->clear_map();
     undo_stack_->clear();
@@ -606,6 +642,7 @@ void MainWindow::file_loaded() {
     view_->update_status(false);
     properties_->refresh();
     web_layers_->update_now();
+    parcel_layer_->update_now();
     gps_layers_->rebuild_items();
     emit map_loaded(true);
 }
@@ -839,10 +876,12 @@ void MainWindow::select_tool(Tool tool) {
 
 void MainWindow::escape_pressed() {
     // przy rysowaniu Esc porzuca rysowany obiekt, w pozostalych narzedziach czysci zaznaczenie
-    if (!view_->creation_nodes().empty())
+    if (!view_->creation_nodes().empty()) {
         view_->creation_cancel();
-    else
+    } else {
         scene_->clearSelection();
+        scene_->set_search_highlight(QPainterPath(), false);  // wynik Edit -> Szukaj
+    }
 }
 
 void MainWindow::set_single_key_shortcuts_enabled(bool enabled) {

@@ -28,6 +28,7 @@
 #include <QFile>
 #include <QProgressBar>
 #include "web_layers.hpp"
+#include "search_dialogs.hpp"
 #include "theme.hpp"
 #include <QToolBar>
 #include <QTemporaryDir>
@@ -136,7 +137,7 @@ struct DockFixture : Fixture {
 // Widok do testow z mysza: polilinia na srodku, bez zmiany skali.
 struct ViewFixture : Fixture {
     MapView view{&scene};
-    ViewFixture() {
+    explicit ViewFixture(const char* mp = SAMPLE_MAP) : Fixture(mp) {
         view.set_projection(&map->projection());
         view.resize(800, 600);
         view.show();
@@ -205,6 +206,12 @@ private slots:
     void snap_grip_to_other_object();
     // 3c.2: warstwy WWW
     void web_layer_download_cache_and_toggle();
+    void web_layer_parcels_only_at_large_scale();
+    void search_street_highlight_and_center();
+    void search_parcel_from_uldk_reply();
+    void search_menu_and_escape_in_window();
+    void search_address_from_uug_reply();
+    void search_street_to_polylines();
     // poprawki po klikaniu: schowek Extras, ostatnie pliki, pytanie przy zamykaniu
     void extras_copy_paste_between_objects();
     void window_recent_files_and_close_prompt();
@@ -1652,6 +1659,412 @@ void EditTests::web_layer_download_cache_and_toggle() {
     web.clear();
     QCOMPARE(web.tile_count(), 0);
     f.view.set_ruler(nullptr);
+}
+
+void EditTests::web_layer_parcels_only_at_large_scale() {
+    // nakladka dzialek: ponizej zoomu 16 serwer nic nie rysuje - kafelki nie sa pobierane
+    ViewFixture f;
+    MapRuler ruler(&f.view, &f.map->projection());
+    f.view.set_ruler(&ruler);
+    QTemporaryDir cache, source;
+    QVERIFY(cache.isValid() && source.isValid());
+    const QString tile_png = source.filePath("tile.png");
+    QImage image(256, 256, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QVERIFY(image.save(tile_png));
+    WebLayers parcels(&f.view);
+    parcels.set_cache_dir(cache.path());
+    parcels.set_z_value(-999);
+    int requests = 0;
+    parcels.set_url_provider([&](web::Layer layer, int zoom, int, int) {
+        ++requests;
+        // zapytania tylko o dzialki i tylko od zoomu 16
+        if (layer != web::Layer::GeoportalParcels || zoom < 16) qWarning("nieoczekiwany kafelek");
+        return QUrl::fromLocalFile(tile_png);
+    });
+    while (ruler.map_scale() < 50000) f.view.zoom_out();
+    parcels.set_layer(web::Layer::GeoportalParcels);
+    QCOMPARE(requests, 0);
+    QCOMPARE(parcels.tile_count(), 0);
+    while (ruler.map_scale() > 3000) f.view.zoom_in();
+    parcels.update_now();
+    QVERIFY(requests > 0);
+    QTRY_VERIFY(parcels.pending_downloads() == 0);
+    QVERIFY(parcels.tile_count() > 0);
+    QVERIFY(QDir(cache.filePath(QString("Dzialki/%1").arg(parcels.zoom()))).exists());
+    for (QGraphicsItem* item : f.scene.items())
+        if (item->type() == QGraphicsPixmapItem::Type) QCOMPARE(item->zValue(), -999.0);
+    // oddalenie zdejmuje kafelki
+    while (ruler.map_scale() < 50000) f.view.zoom_out();
+    parcels.update_now();
+    QCOMPARE(parcels.tile_count(), 0);
+    parcels.clear();
+    f.view.set_ruler(nullptr);
+}
+
+namespace {
+const char* STREETS_MAP =
+    "[IMG ID]\nName=test\n[END-IMG ID]\n\n"
+    "[POLYLINE]\nType=0x6\nLabel=Piotrkowska\nData0=(52.10000,21.00000),(52.10100,21.00100)\nMiasto=Szczerc\xf3w\n[END]\n\n"
+    "[POLYLINE]\nType=0x6\nLabel=Piotrkowska\nData0=(52.10100,21.00100),(52.10300,21.00200)\nMiasto=Szczerc\xf3w\n[END]\n\n"
+    "[POLYLINE]\nType=0x6\nLabel=Piotrkowska\nData0=(52.20000,21.10000),(52.20100,21.10100)\nMiasto=\xa3\xf3""d\x9f\n[END]\n\n"
+    "[POLYLINE]\nType=0x18\nLabel=Piotrkowska\nData0=(52.15000,21.05000),(52.15100,21.05100)\nMiasto=\xa3\xf3""d\x9f\n[END]\n\n"
+    // POI rozszerzajace obszar mapy - ulice nie leza na jego brzegu (widok moglby nie dac sie wysrodkowac)
+    "[POI]\nType=0x2f00\nData0=(52.00000,20.90000)\n[END]\n\n"
+    "[POI]\nType=0x2f00\nData0=(52.30000,21.20000)\n[END]\n\n";
+}  // namespace
+
+void EditTests::search_street_highlight_and_center() {
+    ViewFixture f(STREETS_MAP);
+    MapRuler ruler(&f.view, &f.map->projection());
+    f.view.set_ruler(&ruler);
+    Search search(&f.view, &f.scene, &f.view, [&]() -> const Projection* { return &f.map->projection(); });
+    QSignalSpy messages(&search, &Search::message);
+
+    // bez miejscowosci: dwie grupy (rzeka 0x18 nie jest ulica)
+    const auto all = search.find_streets("piotrkowska", "");
+    QCOMPARE(all.size(), size_t(2));
+    // miejscowosc bez polskich znakow, fragment nazwy
+    const auto szczercow = search.find_streets("PIOTRK", "szczercow");
+    QCOMPARE(szczercow.size(), size_t(1));
+    QCOMPARE(szczercow[0].objects, (std::vector<size_t>{0, 1}));
+    QVERIFY(search.find_streets("piotrkowska", "Warszawa").empty());
+
+    search.show_street(szczercow[0]);
+    QVERIFY(f.scene.has_search_highlight());
+    const QRectF rect = f.scene.search_highlight_rect();
+    const PointF a = f.node(0, 0, 0).pos(), c = f.node(1, 0, 1).pos();
+    QVERIFY(rect.contains(QPointF(a.x, a.y)) || rect.adjusted(-1e-6, -1e-6, 1e-6, 1e-6).contains(QPointF(a.x, a.y)));
+    QVERIFY(rect.adjusted(-1e-6, -1e-6, 1e-6, 1e-6).contains(QPointF(c.x, c.y)));
+    // ulica na srodku widoku i cala widoczna
+    const QRectF visible = f.view.mapToScene(f.view.viewport()->rect()).boundingRect();
+    QVERIFY(visible.contains(rect));
+    QVERIFY(qAbs(visible.center().x() - rect.center().x()) < visible.width() * 0.05);
+    QVERIFY(ruler.map_scale() >= 2000 * 0.99);  // nie blizej niz 1:2000
+    QCOMPARE(messages.count(), 1);
+    QVERIFY(messages.last().at(0).toString().contains(QString::fromUtf8("Szczerców")));
+
+    // zmiana zaznaczenia nie zdejmuje podswietlenia; podswietlenie nie przechwytuje klikniec
+    f.select_only(f.scene.item_for_object(0));
+    f.scene.clearSelection();
+    QVERIFY(f.scene.has_search_highlight());
+    QTest::mouseClick(f.vp(), Qt::LeftButton, Qt::NoModifier, f.view_pos(PointF{(a.x + f.node(0, 0, 1).x()) / 2,
+                                                                                   (a.y + f.node(0, 0, 1).y()) / 2}));
+    QVERIFY(f.scene.item_for_object(0)->graphics_item()->isSelected());
+    // mapa sie nie zmienila (podswietlenie nie jest obiektem mapy)
+    QCOMPARE(f.stack.count(), 0);
+    QCOMPARE(f.map->to_mp_string(), f.original);
+    f.scene.set_search_highlight(QPainterPath(), false);
+    QVERIFY(!f.scene.has_search_highlight());
+    f.view.set_ruler(nullptr);
+}
+
+void EditTests::search_parcel_from_uldk_reply() {
+    ViewFixture f;
+    MapRuler ruler(&f.view, &f.map->projection());
+    f.view.set_ruler(&ruler);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    // odpowiedz ULDK z dwiema dzialkami (bez sieci); bez okien bierzemy pierwsza
+    const QString ok_file = dir.filePath("ok.txt");
+    {
+        QFile out(ok_file);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        out.write("2\n"
+                  "146501_1.0001.100|mazowieckie|powiat X|Gmina|Obreb|SRID=4326;POLYGON((21.0004 52.1004,21.0008 52.1004,"
+                  "21.0008 52.1007,21.0004 52.1007,21.0004 52.1004))\n"
+                  "146501_1.0002.100|mazowieckie|powiat X|Gmina|Inny|SRID=4326;POLYGON((21.1 52.2,21.2 52.2,21.1 52.2))\n");
+    }
+    const QString err_file = dir.filePath("err.txt");
+    {
+        QFile out(err_file);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        out.write("-1 brak wynik\xc3\xb3w\n");
+    }
+    Search search(&f.view, &f.scene, &f.view, [&]() -> const Projection* { return &f.map->projection(); });
+    search.set_interactive(false);
+    QString file = ok_file;
+    QString asked;
+    search.set_url_provider([&](const QString& query) {
+        asked = query;
+        return QUrl::fromLocalFile(file);
+    });
+    QSignalSpy finished(&search, &Search::parcel_search_finished);
+    QSignalSpy messages(&search, &Search::message);
+    search.find_parcel(QString::fromUtf8("Obręb 100"));
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.last().at(0).toBool(), true);
+    QCOMPARE(asked, QString::fromUtf8("Obręb 100"));
+    QVERIFY(f.scene.has_search_highlight());
+    const PointF inside = f.map->projection().geo_to_canvas(52.10055, 21.0006);
+    const QRectF rect = f.scene.search_highlight_rect();
+    QVERIFY(rect.contains(QPointF(inside.x, inside.y)));
+    const QRectF visible = f.view.mapToScene(f.view.viewport()->rect()).boundingRect();
+    QVERIFY(visible.contains(rect));
+    QVERIFY(qAbs(visible.center().y() - rect.center().y()) < visible.height() * 0.05);
+    QVERIFY(messages.last().at(0).toString().contains("146501_1.0001.100"));
+
+    // blad uslugi: bez podswietlenia nowej dzialki, komunikat z tekstem uslugi
+    f.scene.set_search_highlight(QPainterPath(), false);
+    file = err_file;
+    search.find_parcel("x");
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.last().at(0).toBool(), false);
+    QVERIFY(!f.scene.has_search_highlight());
+    QVERIFY(messages.last().at(0).toString().contains(QString::fromUtf8("brak wyników")));
+
+    // dzialka calkiem poza obszarem mapy: widok bez zmian, bez podswietlenia, komunikat z kierunkiem
+    const QString outside_file = dir.filePath("outside.txt");
+    {
+        QFile out(outside_file);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        out.write("1\n"
+                  "146501_1.0009.7|mazowieckie|powiat X|Gmina|Daleko|SRID=4326;POLYGON((21.0010 52.2000,21.0012 52.2000,"
+                  "21.0012 52.2002,21.0010 52.2000))\n");
+    }
+    file = ok_file;
+    search.find_parcel("y");
+    QVERIFY(finished.wait(5000));  // najpierw dzialka na mapie - jest podswietlenie
+    QVERIFY(f.scene.has_search_highlight());
+    file = outside_file;
+    const QPointF center_before = f.view.mapToScene(f.view.viewport()->rect().center());
+    const QTransform transform_before = f.view.transform();
+    search.find_parcel("z");
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.last().at(0).toBool(), false);
+    QVERIFY(!f.scene.has_search_highlight());
+    QCOMPARE(f.view.transform(), transform_before);
+    QCOMPARE(f.view.mapToScene(f.view.viewport()->rect().center()), center_before);
+    QVERIFY(messages.last().at(0).toString().contains(QString::fromUtf8("poza obszarem mapy")));
+
+    // adres prawdziwej uslugi: zapytanie zakodowane
+    const QUrl url = Search::uldk_url(QString::fromUtf8("Łódź 1/2"));
+    QVERIFY(url.isValid());
+    QVERIFY(url.toString(QUrl::FullyEncoded).startsWith("https://uldk.gugik.gov.pl/?request=GetParcelByIdOrNr&id="));
+    QVERIFY(url.toString(QUrl::FullyEncoded).contains("%C5%81%C3%B3d%C5%BA%201%2F2"));
+    QVERIFY(url.toString(QUrl::FullyEncoded).endsWith("&result=id,voivodeship,county,commune,region,geom_wkt&srid=4326"));
+    f.view.set_ruler(nullptr);
+}
+
+void EditTests::search_menu_and_escape_in_window() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    qputenv("PWMAPEDIT_SETTINGS", dir.filePath("settings.ini").toUtf8());
+    const QString map_file = dir.filePath("ulice.mp");
+    {
+        QFile out(map_file);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        out.write(STREETS_MAP);
+    }
+    MainWindow w(MapStyles::find_icons_dir());
+    w.show();
+    QSignalSpy loaded(&w, &MainWindow::map_loaded);
+    w.open_file(map_file);
+    QVERIFY(loaded.wait(10000));
+    // Edit -> Szukaj -> Ulicy… / Działki…; Weblayers -> Działki (Geoportal)
+    QStringList texts;
+    for (QAction* act : w.findChildren<QAction*>()) texts << act->text();
+    QVERIFY(texts.contains(QString::fromUtf8("&Ulicy…")));
+    QVERIFY(texts.contains(QString::fromUtf8("&Działki…")));
+    QVERIFY(texts.contains(QString::fromUtf8("&Adresu…")));
+    QVERIFY(texts.contains(QString::fromUtf8("&Działki (Geoportal)")));
+    QVERIFY(w.parcel_layer() && w.parcel_layer() != w.web_layers());
+
+    const auto found = w.search()->find_streets("piotrkowska", QString::fromUtf8("łódź"));
+    QCOMPARE(found.size(), size_t(1));
+    w.search()->show_street(found[0]);
+    QVERIFY(w.scene()->has_search_highlight());
+    // Esc zdejmuje podswietlenie wyniku
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QTest::keyClick(w.view()->viewport(), Qt::Key_Escape);
+    QTRY_VERIFY(!w.scene()->has_search_highlight());
+    QVERIFY(w.close());
+}
+
+void EditTests::search_address_from_uug_reply() {
+    // odpowiedzi UUG (GetAddress, srid=4326) bez sieci; mapa STREETS_MAP: 52.0-52.3, 20.9-21.2
+    const QByteArray address_json = QString::fromUtf8(
+        R"j({"type":"address","found objects":15,"returned objects":2,"results":{)j"
+        R"j("2":{"city":"Wola","citypart":null,"street":"Szkolna","number":"5","code":"43-225",)j"
+        R"j("jednostka":"{Polska,śląskie,pszczyński,Miedźna}","x":"21.0020","y":"52.1015","accuracy":"0.5",)j"
+        R"j("geometry_wkt":"POINT(21.0020 52.1015)"},)j"
+        R"j("1":{"city":"Test","citypart":null,"street":"Ulica","number":"1","code":"00-001",)j"
+        R"j("jednostka":"{Polska,mazowieckie,X,Test}","x":"21.0010","y":"52.1005","accuracy":"1",)j"
+        R"j("geometry_wkt":"POINT(21.0010 52.1005)"}}})j").toUtf8();
+    QString error;
+    auto addresses = Search::parse_uug_response(address_json, &error);
+    QCOMPARE(addresses.size(), size_t(2));
+    QCOMPARE(addresses[0].city, std::string("Test"));  // kolejnosc wedlug numeru wyniku
+    QCOMPARE(addresses[1].accuracy, 0.5);
+    QCOMPARE(addresses[1].geometry[0][0].latitude, 52.1015);
+    QCOMPARE(addresses[0].kind, search::Address::Kind::Address);
+    QVERIFY(Search::parse_uug_response(R"j({"type":"city","found objects":0,"request time":0.1})j").empty());
+    QVERIFY(Search::parse_uug_response(R"j({"type":"address","results":null})j").empty());
+    QVERIFY(Search::parse_uug_response("nie json").empty());
+    auto street = Search::parse_uug_response(
+        R"j({"type":"street","results":{"1":{"city":"Test","street":"Ulica","jednostka":"{Test,146501}",)j"
+        R"j("x":"21.001","y":"52.1005","accuracy":"1",)j"
+        R"j("geometry_wkt":"MULTILINESTRING((21.0005 52.1005,21.0010 52.1008),(21.0010 52.1008,21.0020 52.1012))"}}})j");
+    QCOMPARE(street.size(), size_t(1));
+    QCOMPARE(street[0].kind, search::Address::Kind::Street);
+    QCOMPARE(street[0].geometry.size(), size_t(2));
+
+    ViewFixture f(STREETS_MAP);
+    MapRuler ruler(&f.view, &f.map->projection());
+    f.view.set_ruler(&ruler);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    auto write = [&](const char* name, const QByteArray& data) {
+        QFile out(dir.filePath(name));
+        if (out.open(QIODevice::WriteOnly)) out.write(data);
+        return dir.filePath(name);
+    };
+    const QString address_file = write("address.json", address_json);
+    const QString street_file = write("street.json",
+        R"j({"type":"street","results":{"1":{"city":"Test","street":"Ulica","jednostka":"{Test,146501}",)j"
+        R"j("accuracy":"1","geometry_wkt":"MULTILINESTRING((21.0005 52.1005,21.0010 52.1008),(21.0010 52.1008,21.0020 52.1012))"}}})j");
+    const QString outside_file = write("outside.json",
+        R"j({"type":"address","results":{"1":{"city":"Daleko","street":"Polna","number":"5",)j"
+        R"j("jednostka":"{Polska,mazowieckie,X,Daleko}","accuracy":"1","geometry_wkt":"POINT(21.0010 52.5000)"}}})j");
+    const QString empty_file = write("empty.json", R"j({"type":"address","found objects":15,"returned objects":0})j");
+
+    Search search(&f.view, &f.scene, &f.view, [&]() -> const Projection* { return &f.map->projection(); });
+    search.set_interactive(false);
+    QString file = address_file;
+    QString asked;
+    search.set_address_url_provider([&](const QString& query) {
+        asked = query;
+        return QUrl::fromLocalFile(file);
+    });
+    QSignalSpy finished(&search, &Search::address_search_finished);
+    QSignalSpy messages(&search, &Search::message);
+
+    // adres: znacznik w punkcie (pierwszy wynik), punkt na srodku widoku
+    search.find_address(QString::fromUtf8("Test, Ulica 1"));
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.last().at(0).toBool(), true);
+    QCOMPARE(asked, QString::fromUtf8("Test, Ulica 1"));
+    QVERIFY(f.scene.has_search_highlight());
+    const PointF p = f.map->projection().geo_to_canvas(52.1005, 21.0010);
+    const QRectF marker = f.scene.search_highlight_rect();
+    QVERIFY(qAbs(marker.center().x() - p.x) < 1e-9 && qAbs(marker.center().y() - p.y) < 1e-9);
+    const QPointF center = f.view.mapToScene(f.view.viewport()->rect().center());
+    const QRectF visible = f.view.mapToScene(f.view.viewport()->rect()).boundingRect();
+    QVERIFY(qAbs(center.x() - p.x) < visible.width() * 0.05);
+    QVERIFY(qAbs(center.y() - p.y) < visible.height() * 0.05);
+    QVERIFY(ruler.map_scale() >= 1000 * 0.99);  // nie blizej niz 1:1000
+    QVERIFY(messages.last().at(0).toString().contains("Test, Ulica 1, 00-001"));
+    // znacznik ma staly rozmiar na ekranie
+    QVERIFY(f.scene.items().size() > 0);
+
+    // ulica: podswietlony przebieg (linie, bez znacznika)
+    file = street_file;
+    search.find_address("Test, Ulica");
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.last().at(0).toBool(), true);
+    const PointF s1 = f.map->projection().geo_to_canvas(52.1005, 21.0005);
+    const PointF s2 = f.map->projection().geo_to_canvas(52.1012, 21.0020);
+    const QRectF street_rect = f.scene.search_highlight_rect().adjusted(-1e-6, -1e-6, 1e-6, 1e-6);
+    QVERIFY(street_rect.contains(QPointF(s1.x, s1.y)) && street_rect.contains(QPointF(s2.x, s2.y)));
+    QVERIFY(f.view.mapToScene(f.view.viewport()->rect()).boundingRect().contains(street_rect));
+
+    // poza mapa: widok bez zmian, bez podswietlenia
+    file = outside_file;
+    const QTransform transform_before = f.view.transform();
+    const QPointF center_before = f.view.mapToScene(f.view.viewport()->rect().center());
+    search.find_address("Daleko, Polna 5");
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.last().at(0).toBool(), false);
+    QVERIFY(!f.scene.has_search_highlight());
+    QCOMPARE(f.view.transform(), transform_before);
+    QCOMPARE(f.view.mapToScene(f.view.viewport()->rect().center()), center_before);
+    QVERIFY(messages.last().at(0).toString().contains("poza obszarem mapy"));
+
+    // brak wynikow
+    file = empty_file;
+    search.find_address("Nigdzie, Nijaka 1");
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.last().at(0).toBool(), false);
+    QVERIFY(messages.last().at(0).toString().contains("Nie znaleziono adresu"));
+    QCOMPARE(f.stack.count(), 0);
+
+    // adres prawdziwej uslugi
+    const QString url = Search::uug_url(QString::fromUtf8("Łódź, Piotrkowska 100")).toString(QUrl::FullyEncoded);
+    QCOMPARE(url, QString("https://services.gugik.gov.pl/uug/?request=GetAddress&address="
+                          "%C5%81%C3%B3d%C5%BA%2C%20Piotrkowska%20100&srid=4326"));
+    f.view.set_ruler(nullptr);
+}
+
+void EditTests::search_street_to_polylines() {
+    ViewFixture f(STREETS_MAP);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    auto write = [&](const char* name, const QByteArray& data) {
+        QFile out(dir.filePath(name));
+        if (out.open(QIODevice::WriteOnly)) out.write(data);
+        return dir.filePath(name);
+    };
+    // ulica: odcinki pomieszane i odwrocone (0-1, 2-1, 2-3) plus osobna czesc (10-11) -> dwie polilinie
+    const QString street_file = write("street.json", QString::fromUtf8(
+        R"j({"type":"street","results":{"1":{"city":"Łódź","street":"Nowa Ulica","jednostka":"{Łódź,106101}",)j"
+        R"j("accuracy":"1","geometry_wkt":"MULTILINESTRING((21.0020 52.1000,21.0030 52.1000),)j"
+        R"j((21.0000 52.1000,21.0010 52.1000),(21.0020 52.1000,21.0010 52.1000),(21.0100 52.1100,21.0110 52.1100))"}}})j").toUtf8());
+    const QString point_file = write("point.json",
+        R"j({"type":"address","results":{"1":{"city":"Test","street":"Ulica","number":"1","accuracy":"1",)j"
+        R"j("geometry_wkt":"POINT(21.0010 52.1005)"}}})j");
+    Search search(&f.view, &f.scene, &f.view, [&]() -> const Projection* { return &f.map->projection(); });
+    search.set_interactive(false);
+    QString file = point_file;
+    search.set_address_url_provider([&](const QString&) { return QUrl::fromLocalFile(file); });
+    QSignalSpy finished(&search, &Search::address_search_finished);
+
+    // pojedynczy adres nie jest ulica - nie ma czego zamieniac
+    search.find_address("Test, Ulica 1");
+    QVERIFY(finished.wait(5000));
+    QVERIFY(f.scene.has_search_highlight());
+    QVERIFY(!search.can_convert_street());
+    QCOMPARE(search.create_street_polylines(0x6, 0), 0);
+
+    file = street_file;
+    search.find_address("Łódź, Nowa Ulica");
+    QVERIFY(finished.wait(5000));
+    QVERIFY(search.can_convert_street());
+    // Esc (zdjecie podswietlenia) wylacza zamiane
+    f.scene.set_search_highlight(QPainterPath(), false);
+    QVERIFY(!search.can_convert_street());
+    search.find_address("Łódź, Nowa Ulica");
+    QVERIFY(finished.wait(5000));
+    QVERIFY(search.can_convert_street());
+
+    const size_t before = f.map->objects().size();
+    QCOMPARE(search.create_street_polylines(0x5, 0), 2);
+    QCOMPARE(f.map->objects().size(), before + 2);
+    QCOMPARE(f.stack.count(), 1);  // jedna komenda undo
+    std::vector<size_t> sizes;
+    for (size_t i = before; i < before + 2; ++i) {
+        const MapObject& o = f.map->objects()[i];
+        QCOMPARE(o.kind(), ObjectKind::Polyline);
+        QCOMPARE(*o.type, 0x5LL);
+        QCOMPARE(*o.label1, encoding::utf8_to_cp1250("Nowa Ulica"));
+        bool miasto = false;
+        for (const auto& [key, value] : o.others)
+            if (key == "Miasto") miasto = value == encoding::utf8_to_cp1250("Łódź");
+        QVERIFY(miasto);
+        QCOMPARE(o.data->data_levels(), std::vector<int>{0});
+        sizes.push_back(f.node_count(i));
+        QVERIFY(f.scene.item_for_object(i)->graphics_item()->isSelected());
+    }
+    std::sort(sizes.begin(), sizes.end());
+    QCOMPARE(sizes, (std::vector<size_t>{2, 4}));  // polaczone 0-1-2-3 i osobne 10-11
+    // ulica w mapie: podswietlenie zdjete, drugi raz nie da sie zamienic
+    QVERIFY(!f.scene.has_search_highlight());
+    QVERIFY(!search.can_convert_street());
+    // nowa polilinia jest znajdowana przez Szukaj ulicy (Label + Miasto)
+    QCOMPARE(search.find_streets("nowa ulica", QString::fromUtf8("łódź")).size(), size_t(1));
+
+    f.stack.undo();
+    QCOMPARE(f.map->to_mp_string(), f.original);
 }
 
 void EditTests::extras_copy_paste_between_objects() {

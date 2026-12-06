@@ -29,6 +29,7 @@ class PropertiesDock;
 class WebLayers;
 class GpsLayers;
 class GpsDock;
+class Search;
 
 struct LoadResult {
     std::unique_ptr<MapData> map;
@@ -67,6 +68,9 @@ public:
     MapScene* scene() const { return scene_; }
     PropertiesDock* properties_dock() const { return properties_; }
     WebLayers* web_layers() const { return web_layers_; }
+    // Weblayers -> Działki (Geoportal): nakladka z granicami dzialek nad podkladem, niezalezna od niego.
+    WebLayers* parcel_layer() const { return parcel_layer_; }
+    Search* search() const { return search_; }
     GpsLayers* gps_layers() const { return gps_layers_; }
     // Wczytuje slady GPS (GPX) jako podklad; bledy pokazuje w oknie komunikatu. Zwraca liczbe wczytanych plikow.
     int load_gps_files(const QStringList& files);
@@ -140,6 +144,9 @@ private:
     MapRuler* ruler_ = nullptr;
     PropertiesDock* properties_ = nullptr;
     WebLayers* web_layers_ = nullptr;
+    WebLayers* parcel_layer_ = nullptr;
+    QAction* parcel_layer_action_ = nullptr;
+    Search* search_ = nullptr;
     GpsLayers* gps_layers_ = nullptr;
     GpsDock* gps_dock_ = nullptr;
     QActionGroup* web_layer_group_ = nullptr;
