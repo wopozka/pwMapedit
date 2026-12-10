@@ -52,6 +52,32 @@ TEST(obj_to_mp_record) {
     }
 }
 
+// Edycja RouteParam: zdjecie wszystkich zakazow/parametrow (same zera) usuwa wpis, a nie zapisuje
+// "RouteParam=0,0,0,0,0,0,0,0,0,0,0,0".
+TEST(route_values_all_zero_removes_routeparam) {
+    MercatorProjection p;
+    MapObject obj(ObjectKind::Polyline, &p);
+    obj.type = 0x6;
+    std::array<long long, 12> values{};
+    values[2] = 1;
+    obj.set_route_values(values);
+    CHECK(obj.routeparam.has_value());
+    const auto rec = obj.to_mp_record(5);
+    CHECK(std::find(rec.begin(), rec.end(), "RouteParam=0,0,1,0,0,0,0,0,0,0,0,0") != rec.end());
+
+    obj.set_route_values(std::array<long long, 12>{});
+    CHECK(!obj.routeparam.has_value());
+    for (const std::string& line : obj.to_mp_record(5)) CHECK(line.rfind("RouteParam", 0) != 0);
+}
+
+// Wczytany z pliku RouteParam z samymi zerami zostaje bez zmian (zgodnosc z wersja Python).
+TEST(loaded_zero_routeparam_kept) {
+    MercatorProjection p;
+    MapObject obj(ObjectKind::Polyline, &p);
+    obj.set_route_params({"0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"});
+    CHECK(obj.routeparam.has_value());
+}
+
 // ---- testy dodatkowe: wczytywanie i zapis calego pliku ----
 
 namespace {

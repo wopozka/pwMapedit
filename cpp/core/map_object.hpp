@@ -70,6 +70,8 @@ public:
     GeoBBox bbox;
 
     void set_route_params(const std::vector<std::string_view>& values);
+    // RouteParam z edycji: same zera oznaczaja brak RouteParam (wpis znika z pliku MP)
+    void set_route_values(const std::array<long long, 12>& values);
     void set_dirindicator(std::string_view value) { dirindicator = value != "0"; }
 
 private:

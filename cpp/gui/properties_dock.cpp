@@ -818,7 +818,7 @@ void PropertiesDock::route_params_edited() {
     std::array<long long, 12> values{};
     for (int i = 0; i < 2; ++i) values[i] = std::max(route_combos_[i]->currentIndex(), 0);
     for (int i = 2; i < ROUTE_PARAMS; ++i) values[i] = route_checks_[i]->isChecked() ? 1 : 0;
-    commit(tr("modyfikacja RouteParams"), [&](MapObject& o) { o.routeparam = values; });
+    commit(tr("modyfikacja RouteParams"), [&](MapObject& o) { o.set_route_values(values); });
 }
 
 void PropertiesDock::numbering_edited() {

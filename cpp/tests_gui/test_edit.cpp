@@ -1236,7 +1236,20 @@ void EditTests::dock_address_and_routing() {
     QCOMPARE((*f.obj(1).routeparam)[0], 4LL);
     QVERIFY(f.map->to_mp_string().find("RouteParam=4,0,1,0,0,0,0,0,0,0,0,0") != std::string::npos);
     QCOMPARE(f.stack.count(), 5);
-    for (int i = 0; i < 5; ++i) f.stack.undo();
+
+    // zdjecie wszystkiego (predkosc 0, bez jednokierunkowosci) usuwa RouteParam z obiektu i z zapisu
+    f.dock.route_check(2)->click();
+    QVERIFY(f.obj(1).routeparam);  // predkosc nadal 4
+    f.dock.route_combo(0)->setCurrentIndex(0);
+    emit f.dock.route_combo(0)->activated(0);
+    QVERIFY(!f.obj(1).routeparam);
+    QVERIFY(f.map->to_mp_string().find("RouteParam") == std::string::npos);
+    QCOMPARE(f.dock.route_combo(0)->currentIndex(), 0);
+    QVERIFY(!f.dock.route_check(2)->isChecked());
+    QCOMPARE(f.stack.count(), 7);
+    f.stack.undo();
+    QCOMPARE((*f.obj(1).routeparam)[0], 4LL);
+    for (int i = 0; i < 6; ++i) f.stack.undo();
     QCOMPARE(f.map->to_mp_string(), f.original);
 }
 

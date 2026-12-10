@@ -76,6 +76,13 @@ void MapObject::set_route_params(const std::vector<std::string_view>& values) {
     }
 }
 
+void MapObject::set_route_values(const std::array<long long, 12>& values) {
+    if (std::all_of(values.begin(), values.end(), [](long long v) { return v == 0; }))
+        routeparam.reset();
+    else
+        routeparam = values;
+}
+
 void MapObject::set_data(const std::vector<std::string_view>& comments, const std::vector<RecordField>& fields,
                          int& max_precision, std::vector<std::string>& warnings) {
     if (!comments.empty()) comment.emplace(comments.begin(), comments.end());
