@@ -85,6 +85,8 @@ pomija błędną linię lub rekord i wczytuje resztę. Na poprawnych plikach wyn
 - Bajty nieobsługiwane przez cp1250 (0x81, 0x83, 0x88, 0x90, 0x98) przechodzą bez zmian (w Pythonie UnicodeDecodeError).
 - Błędne `Numbers`/`HLevel`/`EndLevel`/`RouteParam`/współrzędne: ostrzeżenie zamiast przerwania wczytywania.
 - Obiekt bez `Type=` zapisuje się bez tej linii (w Pythonie TypeError przerywał zapis).
+- `RouteParam` z samymi zerami (wczytany z pliku albo po zdjęciu wszystkich parametrów w panelu) jest usuwany
+  i nie trafia do zapisu (w Pythonie zapisywał się `RouteParam=0,0,0,0,0,0,0,0,0,0,0,0`).
 - `Data_X.precision` w Pythonie była zmienną globalną procesu: rosła przy otwieraniu kolejnych plików
   w jednej sesji, a w testach zależała od ich kolejności. Tu precyzja należy do `MapData`.
 - Część metod `Data_X` indeksowała listę poziomów numerem poziomu (`Data1` → `[1]`) zamiast pozycją.

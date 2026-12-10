@@ -66,14 +66,15 @@ void MapObject::set_hlevels(std::string_view hlevel_items) {
 }
 
 void MapObject::set_route_params(const std::vector<std::string_view>& values) {
-    if (!routeparam) routeparam.emplace();  // przy pierwszym ustawieniu 12 zer
+    std::array<long long, 12> result = routeparam.value_or(std::array<long long, 12>{});
     for (size_t i = 0; i < values.size(); ++i) {
         // jak w Pythonie: najpierw int(), dopiero potem IndexError przy > 12 wartosciach
         auto v = py::to_int(values[i]);
         if (!v) throw MpError("ValueError: RouteParam");
-        if (i >= routeparam->size()) return;
-        (*routeparam)[i] = *v;
+        if (i >= result.size()) break;
+        result[i] = *v;
     }
+    set_route_values(result);  // same zera (np. RouteParam=0,0,...,0 z pliku) - brak RouteParam
 }
 
 void MapObject::set_route_values(const std::array<long long, 12>& values) {

@@ -70,12 +70,30 @@ TEST(route_values_all_zero_removes_routeparam) {
     for (const std::string& line : obj.to_mp_record(5)) CHECK(line.rfind("RouteParam", 0) != 0);
 }
 
-// Wczytany z pliku RouteParam z samymi zerami zostaje bez zmian (zgodnosc z wersja Python).
-TEST(loaded_zero_routeparam_kept) {
+// Wczytany z pliku RouteParam z samymi zerami tez jest usuwany (w Pythonie zostawal).
+TEST(loaded_zero_routeparam_removed) {
     MercatorProjection p;
     MapObject obj(ObjectKind::Polyline, &p);
     obj.set_route_params({"0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"});
+    CHECK(!obj.routeparam.has_value());
+    obj.set_route_params({"0", "0"});  // krotszy wpis tez
+    CHECK(!obj.routeparam.has_value());
+    obj.set_route_params({"3", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0"});
     CHECK(obj.routeparam.has_value());
+    CHECK_EQ((*obj.routeparam)[0], 3LL);
+}
+
+TEST(load_save_drops_zero_routeparam) {
+    MapData m;
+    m.load_from_string(
+        "[IMG ID]\r\nName=test\r\n[END-IMG ID]\r\n\r\n"
+        "[POLYLINE]\r\nType=0x6\r\nRouteParam=0,0,0,0,0,0,0,0,0,0,0,0\r\n"
+        "Data0=(52.10000,21.00000),(52.10100,21.00100)\r\n[END]\r\n\r\n"
+        "[POLYLINE]\r\nType=0x6\r\nRouteParam=0,0,0,0,0,0,0,0,0,1,0,0\r\n"
+        "Data0=(52.10000,21.00000),(52.10100,21.00100)\r\n[END]\r\n");
+    const std::string out = m.to_mp_string();
+    CHECK(out.find("RouteParam=0,0,0,0,0,0,0,0,0,0,0,0") == std::string::npos);
+    CHECK(out.find("RouteParam=0,0,0,0,0,0,0,0,0,1,0,0") != std::string::npos);
 }
 
 // ---- testy dodatkowe: wczytywanie i zapis calego pliku ----
