@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "bookmarks.hpp"
+#include "street_list.hpp"
 #include "map_scene.hpp"
 #include "map_styles.hpp"
 #include "map_view.hpp"
@@ -171,6 +172,8 @@ private slots:
     void delete_undo_redo();
     void show_and_screenshot();
     void add_streets_from_uug();
+    void street_list_parsing();
+    void street_list_add_and_find();
     void http_transport();
 };
 
@@ -523,6 +526,106 @@ void McpTests::add_streets_from_uug() {
                        });
     QVERIFY(got);
     QVERIFY(response.value("result").toObject().value("isError").toBool());
+}
+
+void McpTests::street_list_parsing() {
+    auto u = [](const char* s) { return QString::fromUtf8(s); };
+    // cp1250 czytany jako cp1252/Latin-1, UTF-8 czytany jako Latin-1 i cp1250; poprawny tekst bez zmian
+    QCOMPARE(repair_polish_text(u("Bia³a")), u("Biała"));
+    QCOMPARE(repair_polish_text(u("Œwiêtego Ducha")), u("Świętego Ducha"));
+    QCOMPARE(repair_polish_text(u("¯ó³kiewskiego")), u("Żółkiewskiego"));
+    QCOMPARE(repair_polish_text(u("BiaÅ‚a")), u("Biała"));
+    QCOMPARE(repair_polish_text(u("BiaĹ‚a")), u("Biała"));
+    QCOMPARE(repair_polish_text(u("Łódź, Kórnik")), u("Łódź, Kórnik"));
+    QCOMPARE(repair_polish_text(u("Kórnik")), u("Kórnik"));
+    QCOMPARE(repair_polish_text(u("Akacjowa")), u("Akacjowa"));
+    // plik: UTF-8 (z BOM) albo cp1250
+    QCOMPARE(decode_text_file(QByteArray("\xA3\xF3\x64\x9F")), u("Łódź"));
+    QCOMPARE(decode_text_file(QByteArray("\xEF\xBB\xBF\xC5\x81\xC3\xB3\x64\xC5\xBA")), u("Łódź"));
+
+    const QList<StreetListRow> rows = parse_street_list(
+        u("województwo,powiat,gmina,miejscowość,ulica\n"
+          "-POMORSKIE,kartuski,Chmielno,Borzestowo,Akacjowa-\r\n"
+          "+  MAZOWIECKIE,warszawski zachodni,Ożarów Mazowiecki,Ożarów Mazowiecki,Leśna +\n"
+          "---\n"
+          "\n"
+          "Kraków,Długa\n"
+          "ŁÓDZKIE,zgierski,Zgierz,Zgierz,Aleja 1 Maja, boczna\n"
+          "samo słowo\n"));
+    QCOMPARE(rows.size(), 4);
+    QCOMPARE(rows[0].voivodeship, u("POMORSKIE"));
+    QCOMPARE(rows[0].county, u("kartuski"));
+    QCOMPARE(rows[0].commune, u("Chmielno"));
+    QCOMPARE(rows[0].city, u("Borzestowo"));
+    QCOMPARE(rows[0].street, u("Akacjowa"));
+    QCOMPARE(rows[1].voivodeship, u("MAZOWIECKIE"));
+    QCOMPARE(rows[1].street, u("Leśna"));
+    QCOMPARE(rows[2].city, u("Kraków"));
+    QCOMPARE(rows[2].street, u("Długa"));
+    QVERIFY(rows[2].voivodeship.isEmpty());
+    QCOMPARE(rows[3].street, u("Aleja 1 Maja, boczna"));
+    // cala wklejka w zlym kodowaniu
+    const QList<StreetListRow> broken = parse_street_list(u("-POMORSKIE,kartuski,Chmielno,Borzestowo,Œwiêtego-"));
+    QCOMPARE(broken.size(), 1);
+    QCOMPARE(broken[0].street, u("Świętego"));
+}
+
+void McpTests::street_list_add_and_find() {
+    Fixture f;
+    Bookmarks bookmarks;
+    StreetListDialog dialog(&f.scene, &bookmarks, {});
+    dialog.set_address_url_provider(uug_stub());
+    QSignalSpy finished(&dialog, &StreetListDialog::work_finished);
+    QCOMPARE(dialog.append_text("-X,y,z,Test,Nowa-\n"
+                                "-X,y,z,Test,Ulica-\n"  // juz jest w mapie - konflikt
+                                "-X,y,z,Test,Andersa-\n"  // tylko przyblizone trafienie
+                                "-X,y,z,Daleko,Polna-\n"  // poza mapa
+                                "-X,y,z,Test,Nowa-\n"),  // powtorzony wiersz
+             5);
+    const int commands = f.stack.count();
+    dialog.add_streets();
+    QVERIFY(dialog.busy());
+    QVERIFY(finished.wait(5000));
+    QVERIFY(!dialog.busy());
+    using State = StreetListDialog::State;
+    QCOMPARE(dialog.state(0), State::Added);
+    QCOMPARE(dialog.state(1), State::Conflict);
+    QCOMPARE(dialog.state(2), State::NotFound);
+    QCOMPARE(dialog.state(3), State::NotFound);
+    QVERIFY(dialog.result_text(3).contains(QString::fromUtf8("poza obszarem mapy")));
+    QCOMPARE(dialog.state(4), State::NotFound);
+    QVERIFY(dialog.result_text(4).contains(QString::fromUtf8("powtórzony")));
+    QCOMPARE(f.stack.count(), commands + 1);  // jedna komenda undo
+    QCOMPARE(bookmarks.items().size(), 2);
+    QCOMPARE(bookmarks.items()[0].name, QString("Test/Nowa"));
+    QCOMPARE(bookmarks.items()[1].name, QString("Test/Ulica - konflikt"));
+    QVERIFY(std::abs(bookmarks.items()[0].latitude - 52.10085) < 1e-9);
+    const std::string mp = f.map->to_mp_string();
+    QVERIFY(mp.find("Type=0x16\nLabel=Nowa") != std::string::npos);
+    QVERIFY(mp.find("Type=0x16\nLabel=Ulica") != std::string::npos);
+
+    // drugi raz Dodaj - dodane i powtorzone wiersze pominiete (bez duplikatow w mapie), nieznalezione szukane znowu
+    dialog.add_streets();
+    QVERIFY(dialog.busy());
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(dialog.state(0), State::Added);
+    QCOMPARE(dialog.state(2), State::NotFound);
+    QCOMPARE(dialog.state(4), State::NotFound);
+    QCOMPARE(f.stack.count(), commands + 1);
+    f.stack.undo();
+    QCOMPARE(f.map->to_mp_string(), f.original);
+
+    // Znajdz: ulica w mapie i podpowiedz dla fragmentu nazwy
+    dialog.clear_rows();
+    dialog.append_text("POMORSKIE,kartuski,Chmielno,Test,Ulica\nPOMORSKIE,kartuski,Chmielno,Test,Uli\n");
+    bookmarks.clear();
+    dialog.find_streets();
+    QCOMPARE(dialog.state(0), State::Found);
+    QCOMPARE(dialog.state(1), State::NotFound);
+    QVERIFY(dialog.result_text(1).contains("podobne: Ulica (Test)"));
+    QCOMPARE(bookmarks.items().size(), 1);
+    QCOMPARE(bookmarks.items()[0].name, QString("Test/Ulica"));
+    QVERIFY(std::abs(bookmarks.items()[0].latitude - 52.101) < 1e-6);
 }
 
 void McpTests::http_transport() {

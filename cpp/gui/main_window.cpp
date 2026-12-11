@@ -41,6 +41,7 @@
 #include <QSignalBlocker>
 
 #include "bookmarks.hpp"
+#include "street_list.hpp"
 #include "mcp_server.hpp"
 #include "mcp_tools.hpp"
 #include <QtConcurrent/QtConcurrentRun>
@@ -507,6 +508,7 @@ void MainWindow::create_actions_and_menus() {
             act->setVisible(true);
     });
     tools_menu->addSeparator();
+    tools_menu->addAction(tr("Dodaj/znajdź &ulice z pliku…"), this, &MainWindow::open_street_list);
     mcp_action_ = tools_menu->addAction(tr("Serwer &MCP dla agenta AI"));
     mcp_action_->setCheckable(true);
     mcp_action_->setToolTip(tr("Agent AI (np. Claude Code) może czytać i zmieniać otwartą mapę; "
@@ -970,6 +972,18 @@ void MainWindow::fill_bookmarks_menu() {
         QAction* act = bookmarks_menu_->addAction(text, this, [this, b] { go_to_bookmark(b); });
         act->setToolTip(QString("%1, %2").arg(b.latitude, 0, 'f', 6).arg(b.longitude, 0, 'f', 6));
     }
+}
+
+StreetListDialog* MainWindow::open_street_list() {
+    // jedno okno na cala sesje - lista zostaje po zamknieciu (Anuluj) do ponownego otwarcia
+    if (!street_list_) {
+        street_list_ = new StreetListDialog(scene_, bookmarks_, [this](const Bookmark& b) { go_to_bookmark(b); }, this);
+        connect(street_list_, &StreetListDialog::message, this, &MainWindow::show_message);
+    }
+    street_list_->show();
+    street_list_->raise();
+    street_list_->activateWindow();
+    return street_list_;
 }
 
 void MainWindow::select_map_level(int level) {

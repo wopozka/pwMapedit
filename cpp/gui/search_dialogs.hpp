@@ -29,6 +29,29 @@ namespace pwm::gui {
 class MapScene;
 class MapView;
 
+// ---- ulice z UUG dodawane do mapy (narzedzie MCP add_streets, Tools -> Dodaj/znajdź ulice z pliku) ----
+
+// Tekst UTF-8 sprowadzony do porownan (male litery, bez polskich znakow) - jak w wyszukiwaniu ulic w mapie.
+std::string fold_utf8(const QString& text);
+
+struct StreetOutcome {
+    bool found = false;
+    search::Address address;  // found: ulica z UUG
+    QString reason;           // !found: dlaczego nie
+    QString note;             // found: uwaga (np. czesciowo poza mapa)
+    QStringList similar;      // !found: podobne wyniki UUG
+};
+
+// Wybor ulicy z odpowiedzi UUG: tylko ulica (nie adres, nie miejscowosc), dokladne trafienie (accuracy 1)
+// w podanej miejscowosci (albo jej czesci) i w obszarze mapy.
+StreetOutcome evaluate_street(const QString& city, const std::vector<search::Address>& addresses, const QString& notice,
+                              const GeoBBox& map_bbox);
+
+// Drogi (typy drog i polilinie typu type) o nazwie street (dokladnie, po fold) w miejscowosci city - jak
+// Edit -> Szukaj -> Ulicy. Indeksy obiektow w MapData.
+std::vector<size_t> existing_street_objects(const MapData& map, const QString& street, const QString& city,
+                                            long long type);
+
 // Okno z lista wynikow; zwraca indeks wybranego albo -1 (Anuluj).
 int choose_search_result(QWidget* parent, const QString& title, const QString& label, const QStringList& items);
 

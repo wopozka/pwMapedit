@@ -524,4 +524,67 @@ void Search::show_street(const search::StreetMatch& match) {
     emit message(tr("Ulica %1").arg(street_title(match)));
 }
 
+// ---- ulice z UUG dodawane do mapy ----
+
+std::string fold_utf8(const QString& text) {
+    return search::fold_cp1250(encoding::utf8_to_cp1250(text.trimmed().toStdString()));
+}
+
+StreetOutcome evaluate_street(const QString& city, const std::vector<search::Address>& addresses, const QString& notice,
+                              const GeoBBox& map_bbox) {
+    StreetOutcome out;
+    if (addresses.empty()) {
+        out.reason = notice.isEmpty() ? QString("usługa UUG nie znalazła ulicy") : "usługa UUG: " + notice;
+        return out;
+    }
+    const std::string city_key = fold_utf8(city);
+    const search::Address* best = nullptr;
+    for (const search::Address& a : addresses) {
+        if (a.kind != search::Address::Kind::Street || a.accuracy < 0.999) continue;
+        if (fold_utf8(QString::fromStdString(a.city)) == city_key ||
+            fold_utf8(QString::fromStdString(a.citypart)) == city_key) {
+            best = &a;
+            break;
+        }
+    }
+    if (!best) {
+        out.reason = "brak dokładnego trafienia ulicy w tej miejscowości w usłudze UUG";
+        for (const search::Address& a : addresses) {
+            if (out.similar.size() >= 5) break;
+            out.similar << QString::fromStdString(search::address_description(a));
+        }
+        return out;
+    }
+    const search::Placement placement = search::placement(best->geometry, map_bbox);
+    if (placement == search::Placement::Outside) {
+        const search::Offset offset = search::offset_from_bbox(search::center(best->geometry), map_bbox);
+        out.reason = QString("ulica leży poza obszarem mapy (ok. %1 km na %2 od jej krawędzi)")
+                         .arg(offset.distance_m / 1000, 0, 'f', 1)
+                         .arg(QString::fromStdString(offset.direction));
+        return out;
+    }
+    if (search::merge_line_parts(best->geometry).empty()) {
+        out.reason = "usługa UUG nie podała przebiegu ulicy";
+        return out;
+    }
+    out.found = true;
+    out.address = *best;
+    if (placement == search::Placement::Partial) out.note = "częściowo poza obszarem mapy";
+    return out;
+}
+
+std::vector<size_t> existing_street_objects(const MapData& map, const QString& street, const QString& city,
+                                            long long type) {
+    // droga albo polilinia typu, ktory nadajemy (np. typ spoza drog - ponowne dodanie nie dubluje ulic)
+    auto roads = [type](const MapObject& o) {
+        return o.kind() == ObjectKind::Polyline && o.type && (MapStyles::is_road(*o.type) || *o.type == type);
+    };
+    std::vector<size_t> ids;
+    const std::string key = fold_utf8(street);
+    for (const search::StreetMatch& m : search::find_streets(map, encoding::utf8_to_cp1250(street.trimmed().toStdString()),
+                                                             encoding::utf8_to_cp1250(city.trimmed().toStdString()), roads))
+        if (search::fold_cp1250(m.label) == key) ids.insert(ids.end(), m.objects.begin(), m.objects.end());
+    return ids;
+}
+
 }  // namespace pwm::gui

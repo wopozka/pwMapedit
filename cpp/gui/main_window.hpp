@@ -35,6 +35,7 @@ class McpDispatcher;
 class McpServer;
 class Bookmarks;
 struct Bookmark;
+class StreetListDialog;
 
 struct LoadResult {
     std::unique_ptr<MapData> map;
@@ -91,6 +92,8 @@ public:
     std::optional<GeoPoint> view_center() const;
     // Centruje widok w miejscu bookmarka bez zmiany skali.
     void go_to_bookmark(const Bookmark& bookmark);
+    // Tools -> Dodaj/znajdź ulice z pliku: okno niemodalne (jedno na sesje, lista zostaje po zamknieciu).
+    StreetListDialog* open_street_list();
 
 signals:
     void map_loaded(bool ok);
@@ -176,6 +179,7 @@ private:
     QMenu* recent_files_menu_ = nullptr;
     QMenu* bookmarks_menu_ = nullptr;
     Bookmarks* bookmarks_ = nullptr;
+    QPointer<StreetListDialog> street_list_;
     QSettings* settings_ = nullptr;
     QToolBar* toolbar_ = nullptr;
     QList<QPair<QPointer<QAction>, QString>> toolbar_icons_;

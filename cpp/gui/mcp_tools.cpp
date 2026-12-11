@@ -646,60 +646,7 @@ QJsonObject object_summary(size_t id, const MapObject& obj) {
 QString compact(const QJsonObject& o) { return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); }
 
 // ---------------------------------------------------------------- add_streets
-// Tekst UTF-8 sprowadzony do porownan (male litery, bez polskich znakow) - jak w wyszukiwaniu ulic w mapie.
-std::string fold(const QString& text) { return search::fold_cp1250(encoding::utf8_to_cp1250(text.trimmed().toStdString())); }
-
-struct StreetOutcome {
-    bool found = false;
-    search::Address address;  // found: ulica z UUG
-    QString reason;           // !found: dlaczego nie
-    QString note;             // found: uwaga (np. czesciowo poza mapa)
-    QStringList similar;      // !found: podobne wyniki UUG
-};
-
-// Wybor ulicy z odpowiedzi UUG: tylko ulica (nie adres, nie miejscowosc), dokladne trafienie (accuracy 1)
-// w podanej miejscowosci (albo jej czesci) i w obszarze mapy.
-StreetOutcome evaluate_street(const QString& city, const std::vector<search::Address>& addresses, const QString& notice,
-                              const GeoBBox& map_bbox) {
-    StreetOutcome out;
-    if (addresses.empty()) {
-        out.reason = notice.isEmpty() ? QString("usługa UUG nie znalazła ulicy") : "usługa UUG: " + notice;
-        return out;
-    }
-    const std::string city_key = fold(city);
-    const search::Address* best = nullptr;
-    for (const search::Address& a : addresses) {
-        if (a.kind != search::Address::Kind::Street || a.accuracy < 0.999) continue;
-        if (fold(QString::fromStdString(a.city)) == city_key || fold(QString::fromStdString(a.citypart)) == city_key) {
-            best = &a;
-            break;
-        }
-    }
-    if (!best) {
-        out.reason = "brak dokładnego trafienia ulicy w tej miejscowości w usłudze UUG";
-        for (const search::Address& a : addresses) {
-            if (out.similar.size() >= 5) break;
-            out.similar << QString::fromStdString(search::address_description(a));
-        }
-        return out;
-    }
-    const search::Placement placement = search::placement(best->geometry, map_bbox);
-    if (placement == search::Placement::Outside) {
-        const search::Offset offset = search::offset_from_bbox(search::center(best->geometry), map_bbox);
-        out.reason = QString("ulica leży poza obszarem mapy (ok. %1 km na %2 od jej krawędzi)")
-                         .arg(offset.distance_m / 1000, 0, 'f', 1)
-                         .arg(QString::fromStdString(offset.direction));
-        return out;
-    }
-    if (search::merge_line_parts(best->geometry).empty()) {
-        out.reason = "usługa UUG nie podała przebiegu ulicy";
-        return out;
-    }
-    out.found = true;
-    out.address = *best;
-    if (placement == search::Placement::Partial) out.note = "częściowo poza obszarem mapy";
-    return out;
-}
+std::string fold(const QString& text) { return fold_utf8(text); }
 
 }  // namespace
 
@@ -1266,10 +1213,6 @@ void McpDispatcher::tool_add_streets(const QJsonObject& args, std::function<void
             return;
         }
         MapData& map = *job->map;
-        // droga albo polilinia typu, ktory nadajemy (np. podany typ spoza drog - ponowne wywolanie nie dubluje ulic)
-        auto roads = [type = job->type](const MapObject& o) {
-            return o.kind() == ObjectKind::Polyline && o.type && (MapStyles::is_road(*o.type) || *o.type == type);
-        };
         QJsonArray existing, not_found;
         QStringList missing;
         struct Added {
@@ -1284,10 +1227,9 @@ void McpDispatcher::tool_add_streets(const QJsonObject& args, std::function<void
                 // droga o tej samej nazwie w tej miejscowosci juz jest
                 const search::Address& a = out.address;
                 QJsonArray ids;
-                for (const search::StreetMatch& m :
-                     search::find_streets(map, encoding::utf8_to_cp1250(a.street), encoding::utf8_to_cp1250(a.city), roads))
-                    if (search::fold_cp1250(m.label) == fold(QString::fromStdString(a.street)))
-                        for (size_t id : m.objects) ids.append(static_cast<qint64>(id));
+                for (size_t id : existing_street_objects(map, QString::fromStdString(a.street),
+                                                         QString::fromStdString(a.city), job->type))
+                    ids.append(static_cast<qint64>(id));
                 if (!ids.isEmpty()) {
                     existing.append(QJsonObject{{"city", req.city},
                                                 {"street", QString::fromStdString(a.street)},
