@@ -21,6 +21,7 @@
 #include "gpx_reader.hpp"
 #include <QDoubleSpinBox>
 #include "main_window.hpp"
+#include "bookmarks.hpp"
 #include "label_dialog.hpp"
 #include "misc.hpp"
 #include <QMessageBox>
@@ -256,6 +257,7 @@ private slots:
     void auto_map_level_follows_scale();
     void dock_prev_next_node_buttons();
     void node_step_shortcuts();
+    void bookmarks_list();
 };
 
 void EditTests::move_polyline_undo_redo() {
@@ -4388,6 +4390,27 @@ void EditTests::zoom_keys() {
         QVERIFY(press(Qt::Key_Minus, Qt::NoModifier) < 1.0);
     }
     qunsetenv("PWMAPEDIT_SETTINGS");
+}
+
+void EditTests::bookmarks_list() {
+    Bookmarks b;
+    QSignalSpy spy(&b, &Bookmarks::changed);
+    b.add({"Dom", 52.1, 21.0});
+    b.add({QString::fromUtf8("Łódź, Piotrkowska"), 51.76, 19.45});
+    b.add({"dom", 52.2, 21.1});  // ta sama nazwa - nowe miejsce, ta sama pozycja
+    b.add({"Trzeci", 50.0, 20.0});
+    QCOMPARE(spy.count(), 4);
+    QCOMPARE(b.items().size(), 3);
+    QCOMPARE(b.items()[0].name, QString("dom"));
+    QCOMPARE(b.items()[0].latitude, 52.2);
+    QCOMPARE(b.remove({2, 0, 7}), 2);
+    QCOMPARE(b.remove({}), 0);
+    QCOMPARE(spy.count(), 5);
+    QCOMPARE(b.items().size(), 1);
+    QCOMPARE(b.items()[0].name, QString::fromUtf8("Łódź, Piotrkowska"));
+    b.clear();
+    QVERIFY(b.items().isEmpty());
+    QCOMPARE(spy.count(), 6);
 }
 
 QTEST_MAIN(EditTests)

@@ -38,6 +38,7 @@
 #include <QStatusBar>
 #include <QToolBar>
 #include <QUndoStack>
+#include "bookmarks.hpp"
 #include <QtConcurrent/QtConcurrentRun>
 
 #include "label_dialog.hpp"
@@ -90,6 +91,7 @@ MainWindow::MainWindow(const QString& icons_dir, QWidget* parent)
                               QSettings::IniFormat, this);
     Theme::instance()->set_mode(theme_mode_from_name(settings_->value("theme").toString()));
     default_projection_ = std::make_unique<MercatorProjection>();
+    bookmarks_ = new Bookmarks(this);
     undo_stack_ = new QUndoStack(this);
 
     auto* status = new QStatusBar(this);
@@ -399,6 +401,11 @@ void MainWindow::create_actions_and_menus() {
         connect(act, &QAction::triggered, this, [this, mode] { set_theme_mode(mode); });
     }
 
+    // Bookmarki: zapamietane miejsca; lista odswiezana przy kazdym otwarciu menu
+    bookmarks_menu_ = menuBar()->addMenu(tr("&Bookmarki"));
+    connect(bookmarks_menu_, &QMenu::aboutToShow, this, &MainWindow::fill_bookmarks_menu);
+    fill_bookmarks_menu();
+
     // Weblayers: jedna warstwa naraz albo zadna; E wlacza/wylacza ostatnio uzywana (background_on_off)
     QMenu* web_menu = menuBar()->addMenu(tr("&Weblayers"));
     web_layer_group_ = new QActionGroup(this);
@@ -617,6 +624,7 @@ void MainWindow::file_loaded() {
     scene_->clear_map();
     undo_stack_->clear();
     map_ = std::move(result->map);
+    bookmarks_->clear();  // bookmarki dotycza tylko biezacej mapy
     map_file_name_ = result->file_name;
     Projection& projection = map_->projection();
     projection.set_map_bounding_box(map_->map_bounding_box());
@@ -844,6 +852,62 @@ void MainWindow::go_to_position() {
     const Projection& projection = map_ ? map_->projection() : *default_projection_;
     PointF p = projection.geo_to_canvas(lat, lon);
     view_->centerOn(p.x, p.y);
+}
+
+std::optional<GeoPoint> MainWindow::view_center() const {
+    const QPointF c = view_->mapToScene(view_->viewport()->rect().center());
+    const Projection& projection = map_ ? map_->projection() : *default_projection_;
+    try {
+        return projection.canvas_to_geo(c.x(), c.y());
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+void MainWindow::go_to_bookmark(const Bookmark& bookmark) {
+    const Projection& projection = map_ ? map_->projection() : *default_projection_;
+    const PointF p = projection.geo_to_canvas(bookmark.latitude, bookmark.longitude);
+    view_->centerOn(p.x, p.y);  // skala bez zmian
+    show_message(tr("Bookmark: %1").arg(bookmark.name));
+}
+
+void MainWindow::add_bookmark() {
+    const std::optional<GeoPoint> center = view_center();
+    if (!center) {
+        show_message(tr("Nie można dodać bookmarka: projekcja mapy nie przelicza współrzędnych ekranu na geograficzne"));
+        return;
+    }
+    const QString position = QString("%1, %2").arg(center->latitude, 0, 'f', 6).arg(center->longitude, 0, 'f', 6);
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Dodaj bookmark"), tr("Nazwa bookmarka (środek widoku: %1):").arg(position),
+                                               QLineEdit::Normal, position, &ok)
+                             .trimmed();
+    if (!ok || name.isEmpty()) return;
+    bookmarks_->add({name, center->latitude, center->longitude});
+    show_message(tr("Dodano bookmark: %1").arg(name));
+}
+
+void MainWindow::remove_bookmarks() {
+    if (bookmarks_->items().isEmpty()) return;
+    RemoveBookmarksDialog dialog(bookmarks_->items(), this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    const int removed = bookmarks_->remove(dialog.selected_indices());
+    if (removed) show_message(tr("Usunięto bookmarków: %1").arg(removed));
+}
+
+void MainWindow::fill_bookmarks_menu() {
+    bookmarks_menu_->clear();
+    bookmarks_menu_->addAction(tr("&Dodaj bookmark..."), this, &MainWindow::add_bookmark);
+    QAction* remove = bookmarks_menu_->addAction(tr("&Usuń bookmarki..."), this, &MainWindow::remove_bookmarks);
+    remove->setEnabled(!bookmarks_->items().isEmpty());
+    if (bookmarks_->items().isEmpty()) return;
+    bookmarks_menu_->addSeparator();
+    for (const Bookmark& b : bookmarks_->items()) {
+        QString text = b.name;
+        text.replace('&', "&&");
+        QAction* act = bookmarks_menu_->addAction(text, this, [this, b] { go_to_bookmark(b); });
+        act->setToolTip(QString("%1, %2").arg(b.latitude, 0, 'f', 6).arg(b.longitude, 0, 'f', 6));
+    }
 }
 
 void MainWindow::select_map_level(int level) {
