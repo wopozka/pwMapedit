@@ -4,6 +4,9 @@
 #include <QCoreApplication>
 #include <QGraphicsItem>
 #include <QJsonDocument>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QPixmap>
 #include <QRegularExpression>
 #include <QUndoCommand>
@@ -11,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -19,8 +23,11 @@
 #include "commands.hpp"
 #include "map_items.hpp"
 #include "map_scene.hpp"
+#include "map_styles.hpp"
 #include "map_view.hpp"
 #include "misc.hpp"
+#include "search.hpp"
+#include "search_dialogs.hpp"
 #include "type_names.hpp"
 
 namespace pwm::gui {
@@ -36,7 +43,11 @@ constexpr int DEFAULT_LIMIT = 50;
 constexpr int MAX_LIMIT = 500;
 constexpr int MAX_GET = 50;
 constexpr int MAX_BATCH = 1000;
-constexpr int MAX_DATA_LEVEL = 4;  // MapObject::set_data czyta Data0..Data4
+constexpr int MAX_DATA_LEVEL = 4;
+constexpr int MAX_STREETS = 50;
+constexpr int PARALLEL_STREET_REQUESTS = 4;  // rownolegle zapytania do UUG (nie obciazamy uslugi GUGiK)
+constexpr int NETWORK_TIMEOUT_MS = 30000;
+constexpr long long DEFAULT_STREET_TYPE = 0x16;  // Walkway (chodnik/szlak) - typ ulic z add_streets bez podanego type  // MapObject::set_data czyta Data0..Data4
 // Precyzja rekordu przy przebudowie obiektu - jak w MapScene::create_object: cyfry powyzej 6 nie podnosza
 // precyzji zapisu mapy, a przebudowa nie zaokragla wspolrzednych.
 constexpr int RECORD_PRECISION = 10;
@@ -207,6 +218,33 @@ const char* TOOL_DEFINITIONS = R"json([
       "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "[south, west, north, east]"},
       "select": {"type": "boolean", "default": true}
     }
+  }
+},
+{
+  "name": "add_streets",
+  "title": "Dodaj brakujące ulice",
+  "description": "Wyszukuje ulice w usłudze UUG GUGiK (jak Edit → Szukaj → Adresu; wymaga internetu) i dodaje je do mapy jako polilinie, tak jak Edit → Szukaj → Utwórz polilinię z ulicy: odcinki połączone w ciągłe linie, Label = urzędowa nazwa ulicy, Miasto = miejscowość, typ domyślnie 0x16 (Walkway). Dodawane są tylko dokładne trafienia w podanej miejscowości, leżące (choćby częściowo) w obszarze mapy. Ulice, które już są w mapie (droga o tej nazwie w tej miejscowości), są pomijane (skip_existing). Wynik: added, existing, not_found (powód i podobne nazwy do ponownej próby) oraz summary - przekaż użytkownikowi listę nieznalezionych ulic. Całe wywołanie to jedna komenda undo. Najwyżej 50 ulic naraz.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "streets": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "items": {
+          "type": "object",
+          "properties": {
+            "city": {"type": "string", "description": "miejscowość, np. \"Zgierz\""},
+            "street": {"type": "string", "description": "nazwa ulicy bez numeru, np. \"Kościuszki\""}
+          },
+          "required": ["city", "street"]
+        }
+      },
+      "type": {"type": ["string", "integer"], "description": "typ polilinii; domyślnie 0x16 (Walkway)"},
+      "level": {"type": "integer", "minimum": 0, "maximum": 4, "default": 0},
+      "skip_existing": {"type": "boolean", "default": true}
+    },
+    "required": ["streets"]
   }
 },
 {
@@ -605,11 +643,67 @@ QJsonObject object_summary(size_t id, const MapObject& obj) {
 
 QString compact(const QJsonObject& o) { return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); }
 
+// ---------------------------------------------------------------- add_streets
+// Tekst UTF-8 sprowadzony do porownan (male litery, bez polskich znakow) - jak w wyszukiwaniu ulic w mapie.
+std::string fold(const QString& text) { return search::fold_cp1250(encoding::utf8_to_cp1250(text.trimmed().toStdString())); }
+
+struct StreetOutcome {
+    bool found = false;
+    search::Address address;  // found: ulica z UUG
+    QString reason;           // !found: dlaczego nie
+    QString note;             // found: uwaga (np. czesciowo poza mapa)
+    QStringList similar;      // !found: podobne wyniki UUG
+};
+
+// Wybor ulicy z odpowiedzi UUG: tylko ulica (nie adres, nie miejscowosc), dokladne trafienie (accuracy 1)
+// w podanej miejscowosci (albo jej czesci) i w obszarze mapy.
+StreetOutcome evaluate_street(const QString& city, const std::vector<search::Address>& addresses, const QString& notice,
+                              const GeoBBox& map_bbox) {
+    StreetOutcome out;
+    if (addresses.empty()) {
+        out.reason = notice.isEmpty() ? QString("usługa UUG nie znalazła ulicy") : "usługa UUG: " + notice;
+        return out;
+    }
+    const std::string city_key = fold(city);
+    const search::Address* best = nullptr;
+    for (const search::Address& a : addresses) {
+        if (a.kind != search::Address::Kind::Street || a.accuracy < 0.999) continue;
+        if (fold(QString::fromStdString(a.city)) == city_key || fold(QString::fromStdString(a.citypart)) == city_key) {
+            best = &a;
+            break;
+        }
+    }
+    if (!best) {
+        out.reason = "brak dokładnego trafienia ulicy w tej miejscowości w usłudze UUG";
+        for (const search::Address& a : addresses) {
+            if (out.similar.size() >= 5) break;
+            out.similar << QString::fromStdString(search::address_description(a));
+        }
+        return out;
+    }
+    const search::Placement placement = search::placement(best->geometry, map_bbox);
+    if (placement == search::Placement::Outside) {
+        const search::Offset offset = search::offset_from_bbox(search::center(best->geometry), map_bbox);
+        out.reason = QString("ulica leży poza obszarem mapy (ok. %1 km na %2 od jej krawędzi)")
+                         .arg(offset.distance_m / 1000, 0, 'f', 1)
+                         .arg(QString::fromStdString(offset.direction));
+        return out;
+    }
+    if (search::merge_line_parts(best->geometry).empty()) {
+        out.reason = "usługa UUG nie podała przebiegu ulicy";
+        return out;
+    }
+    out.found = true;
+    out.address = *best;
+    if (placement == search::Placement::Partial) out.note = "częściowo poza obszarem mapy";
+    return out;
+}
+
 }  // namespace
 
 // ================================================================ McpDispatcher
 McpDispatcher::McpDispatcher(MapScene* scene, MapView* view, QObject* parent)
-    : QObject(parent), scene_(scene), view_(view) {}
+    : QObject(parent), scene_(scene), view_(view), address_url_provider_(&Search::uug_url) {}
 
 const QStringList& McpDispatcher::protocol_versions() {
     static const QStringList versions{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"};
@@ -654,12 +748,84 @@ QJsonObject McpDispatcher::handle(const QJsonObject& message) {
         const bool known = std::any_of(tools.begin(), tools.end(),
                                        [&](const QJsonValue& t) { return t.toObject().value("name").toString() == name; });
         if (!known) return error(-32602, "Unknown tool: " + name);
-        const ToolResult r = call_tool(name, params.value("arguments").toObject());
-        QJsonObject res{{"content", r.content}};
-        if (r.error) res["isError"] = true;
-        return result(res);
+        if (name == "add_streets")
+            return tool_response(id, error_result("add_streets działa tylko przez serwer MCP (handle_async)"));
+        return tool_response(id, call_tool(name, params.value("arguments").toObject()));
     }
     return error(-32601, "Method not found: " + method);
+}
+
+McpDispatcher::ToolResult McpDispatcher::error_result(const QString& text) {
+    ToolResult r;
+    r.content.append(QJsonObject{{"type", "text"}, {"text", text}});
+    r.error = true;
+    return r;
+}
+
+QJsonObject McpDispatcher::tool_response(const QJsonValue& id, const ToolResult& r) {
+    QJsonObject res{{"content", r.content}};
+    if (r.error) res["isError"] = true;
+    return QJsonObject{{"jsonrpc", "2.0"}, {"id", id}, {"result", res}};
+}
+
+void McpDispatcher::handle_async(const QJsonObject& message, std::function<void(const QJsonObject&)> done) {
+    const QJsonObject params = message.value("params").toObject();
+    if (message.value("jsonrpc").toString() == "2.0" && message.contains("id") &&
+        message.value("method").toString() == "tools/call" && params.value("name").toString() == "add_streets") {
+        const QJsonValue id = message.value("id");
+        tool_add_streets(params.value("arguments").toObject(),
+                         [id, done](const ToolResult& r) { done(tool_response(id, r)); });
+        return;
+    }
+    done(handle(message));
+}
+
+void McpDispatcher::handle_body_async(const QByteArray& body,
+                                      std::function<void(const QByteArray&, bool parse_error)> done) {
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(body, &pe);
+    if (pe.error != QJsonParseError::NoError || (!doc.isObject() && !doc.isArray())) {
+        bool parse_error = false;
+        const QByteArray response = handle_body(body, &parse_error);
+        done(response, parse_error);
+        return;
+    }
+    if (doc.isObject()) {
+        handle_async(doc.object(), [done](const QJsonObject& r) {
+            done(r.isEmpty() ? QByteArray() : QJsonDocument(r).toJson(QJsonDocument::Compact), false);
+        });
+        return;
+    }
+    // batch: odpowiedzi w kolejnosci wiadomosci, wyslane, gdy gotowe sa wszystkie
+    struct Batch {
+        std::vector<QJsonObject> results;
+        size_t pending;
+    };
+    const QJsonArray messages = doc.array();
+    auto batch = std::make_shared<Batch>(Batch{std::vector<QJsonObject>(static_cast<size_t>(messages.size())),
+                                               static_cast<size_t>(messages.size())});
+    auto finish_one = [batch, done](size_t index, const QJsonObject& r) {
+        batch->results[index] = r;
+        if (--batch->pending > 0) return;
+        QJsonArray out;
+        for (const QJsonObject& o : batch->results)
+            if (!o.isEmpty()) out.append(o);
+        done(out.isEmpty() ? QByteArray() : QJsonDocument(out).toJson(QJsonDocument::Compact), false);
+    };
+    if (messages.isEmpty()) {
+        done(QByteArray(), false);
+        return;
+    }
+    for (qsizetype i = 0; i < messages.size(); ++i) {
+        const size_t index = static_cast<size_t>(i);
+        if (!messages[i].isObject()) {
+            finish_one(index, QJsonObject{{"jsonrpc", "2.0"},
+                                          {"id", QJsonValue::Null},
+                                          {"error", QJsonObject{{"code", -32600}, {"message", "Invalid Request"}}}});
+            continue;
+        }
+        handle_async(messages[i].toObject(), [finish_one, index](const QJsonObject& r) { finish_one(index, r); });
+    }
 }
 
 QByteArray McpDispatcher::handle_body(const QByteArray& body, bool* parse_error) {
@@ -1035,6 +1201,188 @@ McpDispatcher::ToolResult McpDispatcher::tool_screenshot(const QJsonObject& args
     r.content.append(QJsonObject{{"type", "image"}, {"data", QString::fromLatin1(png.toBase64())}, {"mimeType", "image/png"}});
     r.content.append(QJsonObject{{"type", "text"}, {"text", compact(info)}});
     return r;
+}
+
+void McpDispatcher::tool_add_streets(const QJsonObject& args, std::function<void(const ToolResult&)> done) {
+    struct Request {
+        QString city, street;
+    };
+    // Job zyje, dopoki trwaja zapytania (trzymaja go odpowiedzi UUG); start ma zwykly wskaznik - bez cyklu
+    struct Job : std::enable_shared_from_this<Job> {
+        std::vector<Request> requests;
+        std::vector<StreetOutcome> outcomes;
+        QJsonArray duplicates;
+        size_t next = 0;
+        size_t finished = 0;
+        long long type = DEFAULT_STREET_TYPE;
+        int level = 0;
+        bool skip_existing = true;
+        MapData* map = nullptr;
+        std::function<void(const ToolResult&)> done;
+        std::function<void(size_t)> start;
+    };
+    auto job = std::make_shared<Job>();
+    job->done = std::move(done);
+    try {
+        MapData& map = require_map(scene_);
+        require_stack(scene_);
+        job->map = &map;
+        const QJsonArray streets = args.value("streets").toArray();
+        if (streets.isEmpty() || streets.size() > MAX_STREETS)
+            throw ToolError(QString("streets: od 1 do %1 ulic naraz").arg(MAX_STREETS));
+        std::set<std::pair<std::string, std::string>> seen;
+        for (qsizetype n = 0; n < streets.size(); ++n) {
+            const QJsonObject o = streets[n].toObject();
+            const QString city = o.value("city").toString().trimmed(), street = o.value("street").toString().trimmed();
+            if (city.isEmpty() || street.isEmpty())
+                throw ToolError(QString("streets[%1]: podaj city i street").arg(n));
+            if (!seen.insert({fold(city), fold(street)}).second) {
+                job->duplicates.append(QJsonObject{{"city", city}, {"street", street}});
+                continue;
+            }
+            job->requests.push_back({city, street});
+        }
+        // bez podanego typu - Walkway (decyzja uzytkownika; okno Utworz polilinie z ulicy proponuje typ drogi)
+        job->type = args.contains("type") && !args.value("type").isNull() ? parse_type(args.value("type"))
+                                                                           : DEFAULT_STREET_TYPE;
+        job->level = int_arg(args, "level", 0, 0, MAX_DATA_LEVEL);
+        job->skip_existing = args.value("skip_existing").toBool(true);
+    } catch (const std::exception& e) {
+        job->done(error_result(QString::fromStdString(e.what())));
+        return;
+    }
+    job->outcomes.resize(job->requests.size());
+
+    // ---- wynik, gdy odpowiedzialy wszystkie zapytania
+    auto finish = [this](const std::shared_ptr<Job>& job) {
+        if (scene_->map() != job->map || !scene_->undo_stack()) {
+            job->done(error_result("Mapa zmieniła się w trakcie wyszukiwania ulic - nic nie dodano"));
+            return;
+        }
+        MapData& map = *job->map;
+        // droga albo polilinia typu, ktory nadajemy (np. podany typ spoza drog - ponowne wywolanie nie dubluje ulic)
+        auto roads = [type = job->type](const MapObject& o) {
+            return o.kind() == ObjectKind::Polyline && o.type && (MapStyles::is_road(*o.type) || *o.type == type);
+        };
+        QJsonArray existing, not_found;
+        QStringList missing;
+        struct Added {
+            size_t request;
+            std::vector<MapObject> objects;
+        };
+        std::vector<Added> to_add;
+        for (size_t i = 0; i < job->requests.size(); ++i) {
+            const Request& req = job->requests[i];
+            StreetOutcome& out = job->outcomes[i];
+            if (out.found && job->skip_existing) {
+                // droga o tej samej nazwie w tej miejscowosci juz jest
+                const search::Address& a = out.address;
+                QJsonArray ids;
+                for (const search::StreetMatch& m :
+                     search::find_streets(map, encoding::utf8_to_cp1250(a.street), encoding::utf8_to_cp1250(a.city), roads))
+                    if (search::fold_cp1250(m.label) == fold(QString::fromStdString(a.street)))
+                        for (size_t id : m.objects) ids.append(static_cast<qint64>(id));
+                if (!ids.isEmpty()) {
+                    existing.append(QJsonObject{{"city", req.city},
+                                                {"street", QString::fromStdString(a.street)},
+                                                {"ids", ids}});
+                    continue;
+                }
+            }
+            if (out.found) {
+                try {
+                    const search::Address& a = out.address;
+                    Added added{i, {}};
+                    for (const std::vector<GeoPoint>& line : search::merge_line_parts(a.geometry)) {
+                        std::vector<std::string> lines{"[POLYLINE]", "Type=" + type_hex(job->type).toStdString()};
+                        if (!a.street.empty()) lines.push_back("Label=" + to_cp1250(QString::fromStdString(a.street)));
+                        if (!a.city.empty()) lines.push_back("Miasto=" + to_cp1250(QString::fromStdString(a.city)));
+                        lines.push_back(data_line(job->level, line));
+                        added.objects.push_back(object_from_lines(map, lines));
+                    }
+                    to_add.push_back(std::move(added));
+                    continue;
+                } catch (const std::exception& e) {
+                    out.found = false;
+                    out.reason = QString::fromStdString(e.what());
+                }
+            }
+            QJsonObject o{{"city", req.city}, {"street", req.street}, {"reason", out.reason}};
+            if (!out.similar.isEmpty()) o["similar"] = QJsonArray::fromStringList(out.similar);
+            not_found.append(o);
+            missing << QString("%1, %2 (%3)").arg(req.city, req.street, out.reason);
+        }
+        QJsonArray added_json;
+        int polylines = 0;
+        if (!to_add.empty()) {
+            const QString text = tr("AI: dodaj ulice (%1)").arg(to_add.size());
+            auto* macro = new QUndoCommand(text);
+            std::vector<std::vector<AddObjectCmd*>> commands;
+            for (Added& added : to_add) {
+                commands.emplace_back();
+                for (MapObject& obj : added.objects) {
+                    scene_->ensure_layer_visible(obj);
+                    commands.back().push_back(new AddObjectCmd(scene_, std::move(obj), text, macro));
+                }
+            }
+            scene_->undo_stack()->push(macro);
+            for (size_t k = 0; k < to_add.size(); ++k) {
+                const Request& req = job->requests[to_add[k].request];
+                const StreetOutcome& out = job->outcomes[to_add[k].request];
+                QJsonArray ids;
+                for (const AddObjectCmd* add : commands[k])
+                    if (add->index()) ids.append(static_cast<qint64>(*add->index()));
+                polylines += static_cast<int>(ids.size());
+                QJsonObject o{{"city", req.city}, {"street", QString::fromStdString(out.address.street)}, {"ids", ids}};
+                if (fold(req.street) != fold(QString::fromStdString(out.address.street))) o["requested"] = req.street;
+                if (!out.note.isEmpty()) o["note"] = out.note;
+                added_json.append(o);
+            }
+            emit activity(text);
+        }
+        QString summary = QString("Dodano ulic: %1 (polilinii: %2). Już w mapie: %3. Nie znaleziono: %4.")
+                              .arg(added_json.size())
+                              .arg(polylines)
+                              .arg(existing.size())
+                              .arg(not_found.size());
+        if (!missing.isEmpty()) summary += " Nie można znaleźć: " + missing.join("; ") + ".";
+        QJsonObject result{{"added", added_json}, {"existing", existing}, {"not_found", not_found}, {"summary", summary}};
+        if (!job->duplicates.isEmpty()) result["duplicates"] = job->duplicates;
+        ToolResult r;
+        r.content.append(QJsonObject{{"type", "text"}, {"text", compact(result)}});
+        job->done(r);
+    };
+
+    if (job->requests.empty()) {
+        finish(job);
+        return;
+    }
+    if (!network_) network_ = new QNetworkAccessManager(this);
+    // ---- zapytania do UUG: najwyzej PARALLEL_STREET_REQUESTS naraz, kolejne uruchamiane z odpowiedzi
+    job->start = [this, j = job.get(), finish](size_t i) {
+        QNetworkRequest request(address_url_provider_(j->requests[i].city + ", " + j->requests[i].street));
+        request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("pwMapedit"));
+        request.setTransferTimeout(NETWORK_TIMEOUT_MS);
+        QNetworkReply* reply = network_->get(request);
+        connect(reply, &QNetworkReply::finished, this, [this, job = j->shared_from_this(), finish, reply, i] {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError) {
+                job->outcomes[i].reason = "błąd połączenia z usługą UUG: " + reply->errorString();
+            } else {
+                QString notice;
+                const std::vector<search::Address> addresses = Search::parse_uug_response(reply->readAll(), &notice);
+                const GeoBBox bbox = scene_->map() ? scene_->map()->map_bounding_box() : GeoBBox{};
+                job->outcomes[i] = evaluate_street(job->requests[i].city, addresses, notice, bbox);
+            }
+            ++job->finished;
+            if (job->next < job->requests.size())
+                job->start(job->next++);
+            else if (job->finished == job->requests.size())
+                finish(job);
+        });
+    };
+    while (job->next < job->requests.size() && job->next < static_cast<size_t>(PARALLEL_STREET_REQUESTS))
+        job->start(job->next++);
 }
 
 }  // namespace pwm::gui

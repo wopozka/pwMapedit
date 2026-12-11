@@ -206,6 +206,12 @@ Agent AI, np. Claude Code, może czytać i zmieniać otwartą mapę na polecenie
 - Podłączenie w Claude Code (raz): `claude mcp add --transport http pwmapedit http://127.0.0.1:8765/mcp`.
 - Agent może: odczytać informacje o mapie i listę typów, wyszukać obiekty w obszarze, odczytać ich rekordy MP,
   dodawać, zmieniać i usuwać obiekty, cofać i ponawiać, pokazać obiekty w widoku i zrobić zrzut widoku.
+- **Brakujące ulice**: podaj agentowi listę „miejscowość, ulica” (do 50 naraz). Każda ulica jest szukana
+  w usłudze UUG GUGiK (jak Edit → Szukaj → Adresu) i dodawana tak jak przez Edit → Szukaj → Utwórz polilinię
+  z ulicy. Label to urzędowa nazwa, Miasto to miejscowość, a typ to 0x16 (Walkway), chyba że podasz inny.
+  Dodawane są tylko dokładne trafienia w podanej miejscowości, leżące w obszarze mapy. Ulice, które już są
+  w mapie (droga o tej nazwie w tej miejscowości), są pomijane. Agent wypisuje ulice, których nie znalazł, z powodem
+  i podobnymi nazwami z UUG (np. „Leśna” → „Podleśna”).
 - Zmiany widać od razu. Każde polecenie agenta to **jedna komenda undo** z opisem „AI: …”, więc **Ctrl+Z**
   cofa całą jego operację. Pliku agent nie zapisuje – zapis zostaje w Twoich rękach.
 - Pola, których program jeszcze nie zapisuje (`CityName`, `RoadID` itd. – rozdział 8), są przez serwer

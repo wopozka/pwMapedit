@@ -42,6 +42,7 @@ const char* SAMPLE_MAP =
     "Data0=(52.10000,21.00000),(52.10100,21.00100),(52.10200,21.00300)\n"
     "Numbers1=0,O,1,5,E,2,6\n"
     "Data1=(52.10000,21.00000),(52.10200,21.00300)\n"
+    "Miasto=Test\n"
     "[END]\n"
     "\n"
     "[POLYGON]\n"
@@ -127,6 +128,28 @@ QByteArray http(quint16 port, const QByteArray& request, int* status, QByteArray
     return {};
 }
 
+// Odpowiedzi UUG dla add_streets (zapytanie "miejscowosc, ulica" -> JSON) jako adresy data: - bez internetu.
+std::function<QUrl(const QString&)> uug_stub() {
+    static const QHash<QString, QByteArray> replies{
+        {"Test, Nowa",
+         R"j({"type":"street","results":{"1":{"city":"Test","street":"Nowa","jednostka":"{Test,146501}","accuracy":"1",)j"
+         R"j("geometry_wkt":"MULTILINESTRING((21.0005 52.1005,21.0010 52.1008),(21.0020 52.1012,21.0010 52.1008))"}}})j"},
+        {"Test, Ulica",
+         R"j({"type":"street","results":{"1":{"city":"Test","street":"Ulica","accuracy":"1",)j"
+         R"j("geometry_wkt":"MULTILINESTRING((21.0000 52.1000,21.0030 52.1020))"}}})j"},
+        {"Test, Andersa",
+         R"j({"type":"street","results":{"1":{"city":"Test","street":"Generała Władysława Andersa","accuracy":"0.8",)j"
+         R"j("geometry_wkt":"MULTILINESTRING((21.0000 52.1100,21.0030 52.1120))"}}})j"},
+        {"Daleko, Polna",
+         R"j({"type":"street","results":{"1":{"city":"Daleko","street":"Polna","accuracy":"1",)j"
+         R"j("geometry_wkt":"MULTILINESTRING((21.0000 52.5000,21.0030 52.5020))"}}})j"},
+        {"Test, Brak", R"j({"type":"street","found objects":0,"returned objects":0})j"},
+    };
+    return [](const QString& query) {
+        return QUrl("data:application/json;base64," + QString::fromLatin1(replies.value(query, "{}").toBase64()));
+    };
+}
+
 QByteArray post(const QByteArray& json, const QByteArray& extra_headers = {}) {
     return "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
            "Accept: application/json, text/event-stream\r\n" +
@@ -146,6 +169,7 @@ private slots:
     void update_objects_fields_and_geometry();
     void delete_undo_redo();
     void show_and_screenshot();
+    void add_streets_from_uug();
     void http_transport();
 };
 
@@ -424,6 +448,74 @@ void McpTests::show_and_screenshot() {
     QVERIFY(png.width() <= 400 && png.height() <= 400);
 }
 
+void McpTests::add_streets_from_uug() {
+    Fixture f;
+    f.mcp.set_address_url_provider(uug_stub());
+    const QJsonObject args{
+        {"streets", QJsonArray{QJsonObject{{"city", "Test"}, {"street", "Nowa"}},
+                               QJsonObject{{"city", "Test"}, {"street", "Ulica"}},  // juz jest w mapie
+                               QJsonObject{{"city", "Test"}, {"street", "Andersa"}},
+                               QJsonObject{{"city", "Daleko"}, {"street", "Polna"}},
+                               QJsonObject{{"city", "Test"}, {"street", "Brak"}},
+                               QJsonObject{{"city", "test"}, {"street", "NOWA"}}}}};  // powtorzona
+    const QJsonObject message{{"jsonrpc", "2.0"}, {"id", 5}, {"method", "tools/call"},
+                              {"params", QJsonObject{{"name", "add_streets"}, {"arguments", args}}}};
+    // bez transportu asynchronicznego - blad narzedzia
+    QVERIFY(f.mcp.handle(message).value("result").toObject().value("isError").toBool());
+
+    QJsonObject response;
+    bool got = false;
+    f.mcp.handle_async(message, [&](const QJsonObject& r) {
+        response = r;
+        got = true;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(got, 10000);
+    QCOMPARE(response.value("id").toInt(), 5);
+    const QJsonObject result = response.value("result").toObject();
+    QVERIFY(!result.value("isError").toBool());
+    const QJsonObject r =
+        QJsonDocument::fromJson(result.value("content").toArray().at(0).toObject().value("text").toString().toUtf8()).object();
+
+    const QJsonArray added = r.value("added").toArray();
+    QCOMPARE(added.size(), 1);
+    QCOMPARE(added[0].toObject().value("street").toString(), QString("Nowa"));
+    QCOMPARE(added[0].toObject().value("ids").toArray(), (QJsonArray{3}));  // odcinki polaczone w jedna linie
+    const QString record = f.record(3);
+    QVERIFY2(record.contains("Label=Nowa"), qPrintable(record));
+    QVERIFY(record.contains("Miasto=Test"));
+    QVERIFY(record.contains("Type=0x16"));  // Walkway, gdy nie podano typu
+    QVERIFY(record.contains("Data0=(52.10050,21.00050),(52.10080,21.00100),(52.10120,21.00200)"));
+
+    const QJsonArray existing = r.value("existing").toArray();
+    QCOMPARE(existing.size(), 1);
+    QCOMPARE(existing[0].toObject().value("ids").toArray(), (QJsonArray{1}));
+
+    const QJsonArray not_found = r.value("not_found").toArray();
+    QCOMPARE(not_found.size(), 3);
+    QCOMPARE(not_found[0].toObject().value("street").toString(), QString("Andersa"));
+    QVERIFY(not_found[0].toObject().value("similar").toArray().at(0).toString().contains(QString::fromUtf8("Andersa")));
+    QVERIFY(not_found[1].toObject().value("reason").toString().contains("poza obszarem mapy"));
+    QCOMPARE(not_found[2].toObject().value("street").toString(), QString("Brak"));
+    QCOMPARE(r.value("duplicates").toArray().size(), 1);
+    QVERIFY(r.value("summary").toString().contains(QString::fromUtf8("Nie można znaleźć: Test, Andersa")));
+
+    // jedna komenda undo
+    QCOMPARE(f.stack.count(), 1);
+    f.stack.undo();
+    QCOMPARE(f.map->to_mp_string(), f.original);
+
+    // bledne wywolanie - od razu blad
+    got = false;
+    f.mcp.handle_async(QJsonObject{{"jsonrpc", "2.0"}, {"id", 6}, {"method", "tools/call"},
+                                   {"params", QJsonObject{{"name", "add_streets"}, {"arguments", QJsonObject{}}}}},
+                       [&](const QJsonObject& r2) {
+                           response = r2;
+                           got = true;
+                       });
+    QVERIFY(got);
+    QVERIFY(response.value("result").toObject().value("isError").toBool());
+}
+
 void McpTests::http_transport() {
     Fixture f;
     McpServer server(&f.mcp);
@@ -460,6 +552,13 @@ void McpTests::http_transport() {
     QCOMPARE(status, 404);
     http(server.port(), post("{zly"), &status, &body);
     QCOMPARE(status, 400);
+    // narzedzie czekajace na siec - odpowiedz HTTP po odpowiedzi UUG
+    f.mcp.set_address_url_provider(uug_stub());
+    http(server.port(),
+         post(R"({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"add_streets","arguments":{"streets":[{"city":"Test","street":"Nowa"}]}}})"),
+         &status, &body);
+    QCOMPARE(status, 200);
+    QVERIFY(body.contains(R"(\"street\":\"Nowa\")"));
     server.stop();
     QVERIFY(!server.running());
 }

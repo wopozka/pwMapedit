@@ -1,6 +1,8 @@
 #include "mcp_server.hpp"
 
 #include <QHostAddress>
+#include <QPointer>
+#include <memory>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QUrl>
@@ -60,6 +62,7 @@ void McpServer::stop() {
     server_->close();
     const QList<QTcpSocket*> sockets = buffers_.keys();
     buffers_.clear();
+    busy_.clear();
     for (QTcpSocket* socket : sockets) {
         socket->disconnect(this);
         socket->abort();
@@ -80,6 +83,7 @@ void McpServer::new_connection() {
         connect(socket, &QTcpSocket::readyRead, this, [this, socket] { read_client(socket); });
         connect(socket, &QTcpSocket::disconnected, this, [this, socket] {
             buffers_.remove(socket);
+            busy_.remove(socket);
             socket->deleteLater();
         });
     }
@@ -87,10 +91,14 @@ void McpServer::new_connection() {
 
 void McpServer::read_client(QTcpSocket* socket) {
     if (!buffers_.contains(socket)) return;
-    QByteArray& buffer = buffers_[socket];
-    buffer += socket->readAll();
+    buffers_[socket] += socket->readAll();
+    process_buffer(socket);
+}
+
+void McpServer::process_buffer(QTcpSocket* socket) {
     // w jednym pakiecie moze byc kilka zadan (keep-alive)
-    while (true) {
+    while (buffers_.contains(socket) && !busy_.contains(socket)) {
+        QByteArray& buffer = buffers_[socket];
         const qsizetype header_end = buffer.indexOf("\r\n\r\n");
         if (header_end < 0) {
             if (buffer.size() > MAX_HEADER_SIZE) {
@@ -133,32 +141,42 @@ void McpServer::read_client(QTcpSocket* socket) {
         if (buffer.size() < body_start + length) return;  // czekamy na reszte tresci
         const QByteArray body = buffer.mid(body_start, length);
         buffer.remove(0, body_start + length);
-        if (!process_request(socket, request_line[0], request_line[1], headers, body)) {
-            buffers_.remove(socket);
-            return;
-        }
-        if (!buffers_.contains(socket)) return;
+        process_request(socket, request_line[0], request_line[1], headers, body);
     }
 }
 
-bool McpServer::process_request(QTcpSocket* socket, const QByteArray& method, const QByteArray& path,
+void McpServer::process_request(QTcpSocket* socket, const QByteArray& method, const QByteArray& path,
                                  const QHash<QByteArray, QByteArray>& headers, const QByteArray& body) {
     const bool close = headers.value("connection").toLower() == "close";
     auto reply = [&](int status, const QByteArray& content = {}, const QByteArray& type = {},
                      const QList<QPair<QByteArray, QByteArray>>& extra = {}) {
         send_response(socket, status, content, type, close, extra);
-        return !close;
+        if (close) buffers_.remove(socket);
     };
     const QByteArray route = path.left(path.indexOf('?') < 0 ? path.size() : path.indexOf('?'));
     if (route != "/mcp" && route != "/") return reply(404);
     if (!origin_allowed(headers.value("origin"))) return reply(403);
     // bez strumienia SSE (GET) i bez sesji (DELETE) - dozwolone przez specyfikacje: 405
     if (method != "POST") return reply(405, {}, {}, {{"Allow", "POST"}});
-    bool parse_error = false;
-    const QByteArray response = dispatcher_->handle_body(body, &parse_error);
-    if (parse_error) return reply(400, response, "application/json");
-    if (response.isEmpty()) return reply(202);  // same powiadomienia
-    return reply(200, response, "application/json");
+    busy_.insert(socket);
+    const QPointer<QTcpSocket> guard(socket);
+    auto synchronous = std::make_shared<bool>(true);
+    dispatcher_->handle_body_async(body, [this, guard, close, synchronous](const QByteArray& response, bool parse_error) {
+        // polaczenie zerwane albo serwer zatrzymany w trakcie - odpowiedz nie ma dokad isc
+        if (!guard || !buffers_.contains(guard)) return;
+        busy_.remove(guard);
+        if (parse_error)
+            send_response(guard, 400, response, "application/json", close);
+        else if (response.isEmpty())
+            send_response(guard, 202, {}, {}, close);  // same powiadomienia
+        else
+            send_response(guard, 200, response, "application/json", close);
+        if (close)
+            buffers_.remove(guard);
+        else if (!*synchronous)
+            process_buffer(guard);  // zadania, ktore przyszly w trakcie (odpowiedz natychmiastowa - petla wyzej)
+    });
+    *synchronous = false;
 }
 
 void McpServer::send_response(QTcpSocket* socket, int status, const QByteArray& body, const QByteArray& content_type,

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <QHash>
+#include <QSet>
 #include <QObject>
 #include <QString>
 
@@ -44,8 +45,10 @@ signals:
 private:
     void new_connection();
     void read_client(QTcpSocket* socket);
-    // Obsluga jednego zadania; false - polaczenie zamkniete.
-    bool process_request(QTcpSocket* socket, const QByteArray& method, const QByteArray& path,
+    // Kolejne pelne zadania z bufora polaczenia; przerwa, gdy polaczenie czeka na odpowiedz narzedzia
+    // (odpowiedzi HTTP/1.1 musza isc w kolejnosci zadan).
+    void process_buffer(QTcpSocket* socket);
+    void process_request(QTcpSocket* socket, const QByteArray& method, const QByteArray& path,
                          const QHash<QByteArray, QByteArray>& headers, const QByteArray& body);
     static void send_response(QTcpSocket* socket, int status, const QByteArray& body, const QByteArray& content_type,
                               bool close, const QList<QPair<QByteArray, QByteArray>>& extra_headers = {});
@@ -53,6 +56,7 @@ private:
     McpDispatcher* dispatcher_;
     QTcpServer* server_;
     QHash<QTcpSocket*, QByteArray> buffers_;
+    QSet<QTcpSocket*> busy_;  // polaczenia czekajace na odpowiedz narzedzia (np. add_streets pyta UUG)
     QString error_;
 };
 
