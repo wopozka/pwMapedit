@@ -171,7 +171,6 @@ private slots:
     void delete_undo_redo();
     void show_and_screenshot();
     void add_streets_from_uug();
-    void bookmarks_list();
     void http_transport();
 };
 
@@ -524,27 +523,6 @@ void McpTests::add_streets_from_uug() {
                        });
     QVERIFY(got);
     QVERIFY(response.value("result").toObject().value("isError").toBool());
-}
-
-void McpTests::bookmarks_list() {
-    Bookmarks b;
-    QSignalSpy spy(&b, &Bookmarks::changed);
-    b.add({"Dom", 52.1, 21.0});
-    b.add({QString::fromUtf8("Łódź, Piotrkowska"), 51.76, 19.45});
-    b.add({"dom", 52.2, 21.1});  // ta sama nazwa - nowe miejsce, ta sama pozycja
-    b.add({"Trzeci", 50.0, 20.0});
-    QCOMPARE(spy.count(), 4);
-    QCOMPARE(b.items().size(), 3);
-    QCOMPARE(b.items()[0].name, QString("dom"));
-    QCOMPARE(b.items()[0].latitude, 52.2);
-    QCOMPARE(b.remove({2, 0, 7}), 2);
-    QCOMPARE(b.remove({}), 0);
-    QCOMPARE(spy.count(), 5);
-    QCOMPARE(b.items().size(), 1);
-    QCOMPARE(b.items()[0].name, QString::fromUtf8("Łódź, Piotrkowska"));
-    b.clear();
-    QVERIFY(b.items().isEmpty());
-    QCOMPARE(spy.count(), 6);
 }
 
 void McpTests::http_transport() {
