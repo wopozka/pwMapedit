@@ -5,6 +5,7 @@
 #include <QMainWindow>
 #include <QPointer>
 #include <memory>
+#include <optional>
 
 #include "constants.hpp"
 #include "map_data.hpp"
@@ -30,6 +31,8 @@ class WebLayers;
 class GpsLayers;
 class GpsDock;
 class Search;
+class McpDispatcher;
+class McpServer;
 
 struct LoadResult {
     std::unique_ptr<MapData> map;
@@ -75,6 +78,11 @@ public:
     // Wczytuje slady GPS (GPX) jako podklad; bledy pokazuje w oknie komunikatu. Zwraca liczbe wczytanych plikow.
     int load_gps_files(const QStringList& files);
     QProgressBar* progress_bar() const { return progress_bar_; }
+    // Tools -> Serwer MCP dla agenta AI: nasluch na 127.0.0.1 (port z ustawienia mcp_port, domyslnie 8765;
+    // 0 - dowolny wolny). Blad - okno komunikatu (w trybie quiet pasek stanu). Wlaczenie nie jest zapamietywane.
+    bool start_mcp_server(std::optional<quint16> port = std::nullopt);
+    void stop_mcp_server();
+    McpServer* mcp_server() const { return mcp_server_; }
 
 signals:
     void map_loaded(bool ok);
@@ -133,6 +141,7 @@ private:
     bool focus_in_extras() const;
     void update_window_title();
     void show_message(const QString& text);
+    void update_mcp_status();
     bool focus_in_properties() const;
 
     std::unique_ptr<MapStyles> styles_;
@@ -170,6 +179,10 @@ private:
     QAction* merge_action_ = nullptr;
     QFutureWatcher<std::shared_ptr<LoadResult>>* load_watcher_ = nullptr;
     QString icons_dir_;
+    McpDispatcher* mcp_dispatcher_ = nullptr;
+    McpServer* mcp_server_ = nullptr;
+    QAction* mcp_action_ = nullptr;
+    QLabel* mcp_label_ = nullptr;
 };
 
 }  // namespace pwm::gui

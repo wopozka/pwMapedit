@@ -1,0 +1,468 @@
+// Testy serwera MCP dla agenta AI: narzedzia McpDispatcher (na scenie z mapa i stosem undo jak w oknie)
+// oraz transport HTTP McpServer. Uruchamiane bez okna: mcp_tests -platform offscreen (tak robi ctest).
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTcpSocket>
+#include <QUndoStack>
+#include <QtTest>
+#include <memory>
+
+#include "map_scene.hpp"
+#include "map_styles.hpp"
+#include "map_view.hpp"
+#include "mcp_server.hpp"
+#include "mcp_tools.hpp"
+
+using namespace pwm;
+using namespace pwm::gui;
+
+namespace {
+
+const char* SAMPLE_MAP =
+    "[IMG ID]\n"
+    "Name=test\n"
+    "[END-IMG ID]\n"
+    "\n"
+    "[ZipCodes]\n"
+    "ZipCode1=98-220\n"
+    "[END-ZipCodes]\n"
+    "\n"
+    "[POI]\n"
+    "Type=0x2f00\n"
+    "Label=Stacja\n"
+    "Data0=(52.10000,21.00000)\n"
+    "[END]\n"
+    "\n"
+    "[POLYLINE]\n"
+    "Type=0x6\n"
+    "Label=Ulica\n"
+    "DirIndicator=1\n"
+    "Data0=(52.10000,21.00000),(52.10100,21.00100),(52.10200,21.00300)\n"
+    "Numbers1=0,O,1,5,E,2,6\n"
+    "Data1=(52.10000,21.00000),(52.10200,21.00300)\n"
+    "[END]\n"
+    "\n"
+    "[POLYGON]\n"
+    "Type=0x4e\n"
+    "Data0=(52.20000,21.10000),(52.20000,21.11000),(52.21000,21.11000),(52.21000,21.10000)\n"
+    "[END]\n"
+    "\n";
+
+// Mapa, scena, widok i stos undo przygotowane tak jak w MainWindow::file_loaded.
+struct Fixture {
+    std::unique_ptr<MapData> map = std::make_unique<MapData>(std::make_unique<MercatorProjection>());
+    MapStyles styles{MapStyles::find_icons_dir()};
+    QUndoStack stack;
+    MapScene scene;
+    MapView view{&scene};
+    McpDispatcher mcp{&scene, &view};
+    std::string original;
+
+    Fixture() {
+        map->load_from_string(SAMPLE_MAP);
+        Projection& projection = map->projection();
+        projection.set_map_bounding_box(map->map_bounding_box());
+        projection.calculate_data_offset();
+        scene.set_canvas_rectangle(map->map_bounding_box(), projection);
+        scene.set_undo_stack(&stack);
+        scene.set_map(map.get(), &styles);
+        view.set_projection(&projection);
+        view.resize(800, 600);
+        original = map->to_mp_string();
+        mcp.set_file_name_provider([] { return QString("test.mp"); });
+    }
+    ~Fixture() { scene.clear_map(); }
+
+    QJsonObject rpc(const QString& method, const QJsonObject& params = {}, int id = 1) {
+        return mcp.handle({{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}});
+    }
+    // Wynik narzedzia: tresc pierwszego bloku tekstu jako JSON; error - czy narzedzie zglosilo blad
+    // (wtedy text to komunikat).
+    QJsonObject call(const QString& name, const QJsonObject& args = {}, bool* error = nullptr, QString* text = nullptr) {
+        const QJsonObject response = rpc("tools/call", {{"name", name}, {"arguments", args}});
+        const QJsonObject result = response.value("result").toObject();
+        if (error) *error = result.value("isError").toBool();
+        QString t;
+        for (const QJsonValue& c : result.value("content").toArray())
+            if (c.toObject().value("type").toString() == "text") {
+                t = c.toObject().value("text").toString();
+                break;
+            }
+        if (text) *text = t;
+        return QJsonDocument::fromJson(t.toUtf8()).object();
+    }
+    QString record(size_t id) {
+        return call("get_objects", {{"ids", QJsonArray{static_cast<qint64>(id)}}})
+            .value("objects").toArray().at(0).toObject().value("record").toString();
+    }
+};
+
+// Zadanie HTTP do serwera; zwraca odpowiedz (status w status, tresc w body).
+QByteArray http(quint16 port, const QByteArray& request, int* status, QByteArray* body) {
+    QTcpSocket socket;
+    socket.connectToHost(QHostAddress::LocalHost, port);
+    if (!socket.waitForConnected(3000)) return {};
+    socket.write(request);
+    QByteArray response;
+    QElapsedTimer timer;
+    timer.start();
+    // odpowiedz konczy sie po Content-Length bajtach tresci
+    while (timer.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        socket.waitForReadyRead(20);
+        response += socket.readAll();
+        const qsizetype end = response.indexOf("\r\n\r\n");
+        if (end < 0) continue;
+        const QByteArray head = response.left(end);
+        const qsizetype cl = head.toLower().indexOf("content-length:");
+        const qint64 length = cl < 0 ? 0 : head.mid(cl + 15, head.indexOf("\r\n", cl) - cl - 15).trimmed().toLongLong();
+        if (response.size() >= end + 4 + length) {
+            *status = response.mid(9, 3).toInt();
+            *body = response.mid(end + 4, length);
+            return response;
+        }
+    }
+    return {};
+}
+
+QByteArray post(const QByteArray& json, const QByteArray& extra_headers = {}) {
+    return "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+           "Accept: application/json, text/event-stream\r\n" +
+           extra_headers + "Content-Length: " + QByteArray::number(json.size()) + "\r\n\r\n" + json;
+}
+
+}  // namespace
+
+class McpTests : public QObject {
+    Q_OBJECT
+private slots:
+    void protocol_messages();
+    void map_info_and_types();
+    void query_and_get_objects();
+    void add_objects_is_one_undo_command();
+    void add_objects_rejects_bad_input();
+    void update_objects_fields_and_geometry();
+    void delete_undo_redo();
+    void show_and_screenshot();
+    void http_transport();
+};
+
+void McpTests::protocol_messages() {
+    Fixture f;
+    QJsonObject r = f.rpc("initialize", {{"protocolVersion", "2025-06-18"}, {"capabilities", QJsonObject{}}});
+    QCOMPARE(r.value("id").toInt(), 1);
+    QCOMPARE(r.value("result").toObject().value("protocolVersion").toString(), QString("2025-06-18"));
+    QVERIFY(r.value("result").toObject().value("capabilities").toObject().contains("tools"));
+    QCOMPARE(r.value("result").toObject().value("serverInfo").toObject().value("name").toString(), QString("pwmapedit"));
+    // nieznana wersja - serwer proponuje najnowsza
+    r = f.rpc("initialize", {{"protocolVersion", "1999-01-01"}});
+    QCOMPARE(r.value("result").toObject().value("protocolVersion").toString(), McpDispatcher::protocol_versions().front());
+    // powiadomienie - bez odpowiedzi
+    QVERIFY(f.mcp.handle({{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}).isEmpty());
+    QCOMPARE(f.rpc("ping").value("result").toObject(), QJsonObject());
+    // lista narzedzi z poprawnymi schematami
+    const QJsonArray tools = f.rpc("tools/list").value("result").toObject().value("tools").toArray();
+    QCOMPARE(tools.size(), McpDispatcher::tool_definitions().size());
+    QVERIFY(tools.size() >= 10);
+    for (const QJsonValue& t : tools) {
+        QVERIFY(!t.toObject().value("name").toString().isEmpty());
+        QCOMPARE(t.toObject().value("inputSchema").toObject().value("type").toString(), QString("object"));
+    }
+    QCOMPARE(f.rpc("no/such").value("error").toObject().value("code").toInt(), -32601);
+    QCOMPARE(f.rpc("tools/call", {{"name", "no_such_tool"}}).value("error").toObject().value("code").toInt(), -32602);
+    // tresc HTTP: bledny JSON i batch
+    bool parse_error = false;
+    QVERIFY(QJsonDocument::fromJson(f.mcp.handle_body("{zly", &parse_error)).object().contains("error"));
+    QVERIFY(parse_error);
+    const QByteArray batch = f.mcp.handle_body(
+        R"([{"jsonrpc":"2.0","id":7,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"}])");
+    QCOMPARE(QJsonDocument::fromJson(batch).array().size(), 1);
+    QVERIFY(f.mcp.handle_body(R"({"jsonrpc":"2.0","method":"notifications/initialized"})").isEmpty());
+}
+
+void McpTests::map_info_and_types() {
+    Fixture f;
+    const QJsonObject info = f.call("map_info");
+    QCOMPARE(info.value("file").toString(), QString("test.mp"));
+    const QJsonObject objects = info.value("objects").toObject();
+    QCOMPARE(objects.value("poi").toInt(), 1);
+    QCOMPARE(objects.value("polyline").toInt(), 1);
+    QCOMPARE(objects.value("polygon").toInt(), 1);
+    QCOMPARE(info.value("bbox").toArray().size(), 4);
+    QVERIFY(info.value("header").toArray().contains(QString("Name=test")));
+    QVERIFY(!info.value("header").toArray().contains(QString("ZipCode1=98-220")));  // tylko [IMG ID]
+
+    bool error = false;
+    QJsonObject types = f.call("list_types", {{"kind", "polyline"}, {"query", "0x6"}}, &error);
+    QVERIFY(!error);
+    bool found = false;
+    for (const QJsonValue& t : types.value("types").toArray()) found = found || t.toObject().value("type") == "0x6";
+    QVERIFY(found);
+    types = f.call("list_types", {{"kind", "poi"}, {"limit", 3}});
+    QCOMPARE(types.value("types").toArray().size(), 3);
+    QVERIFY(types.value("total").toInt() > 3);
+    f.call("list_types", {{"kind", "lake"}}, &error);
+    QVERIFY(error);
+}
+
+void McpTests::query_and_get_objects() {
+    Fixture f;
+    // cala mapa
+    QJsonObject r = f.call("query_objects", {{"bbox", QJsonArray{52.0, 20.9, 52.3, 21.2}}});
+    QCOMPARE(r.value("total").toInt(), 3);
+    // tylko okolice ulicy i POI
+    r = f.call("query_objects", {{"bbox", QJsonArray{52.09, 20.99, 52.15, 21.05}}});
+    QCOMPARE(r.value("total").toInt(), 2);
+    r = f.call("query_objects", {{"bbox", QJsonArray{52.0, 20.9, 52.3, 21.2}}, {"kind", "polyline"}});
+    QCOMPARE(r.value("total").toInt(), 1);
+    const QJsonObject line = r.value("objects").toArray().at(0).toObject();
+    QCOMPARE(line.value("id").toInt(), 1);
+    QCOMPARE(line.value("type").toString(), QString("0x6"));
+    QCOMPARE(line.value("label").toString(), QString("Ulica"));
+    QCOMPARE(line.value("levels").toArray(), (QJsonArray{0, 1}));
+    QCOMPARE(line.value("nodes").toInt(), 3);
+    r = f.call("query_objects", {{"bbox", QJsonArray{52.0, 20.9, 52.3, 21.2}}, {"label", "stac"}});
+    QCOMPARE(r.value("total").toInt(), 1);
+    r = f.call("query_objects", {{"bbox", QJsonArray{52.0, 20.9, 52.3, 21.2}}, {"type", "0x4e"}});
+    QCOMPARE(r.value("objects").toArray().at(0).toObject().value("id").toInt(), 2);
+    // stronicowanie
+    r = f.call("query_objects", {{"bbox", QJsonArray{52.0, 20.9, 52.3, 21.2}}, {"limit", 2}});
+    QCOMPARE(r.value("objects").toArray().size(), 2);
+    QCOMPARE(r.value("next_offset").toInt(), 2);
+    r = f.call("query_objects", {{"bbox", QJsonArray{52.0, 20.9, 52.3, 21.2}}, {"limit", 2}, {"offset", 2}});
+    QCOMPARE(r.value("objects").toArray().size(), 1);
+    QVERIFY(!r.contains("next_offset"));
+
+    const QString rec = f.record(1);
+    QVERIFY(rec.startsWith("[POLYLINE]\nType=0x6\nLabel=Ulica"));
+    QVERIFY(rec.contains("Data0=(52.10000,21.00000),(52.10100,21.00100),(52.10200,21.00300)"));
+    QVERIFY(rec.endsWith("[END]"));
+    bool error = false;
+    f.call("get_objects", {{"ids", QJsonArray{99}}}, &error);
+    QVERIFY(error);
+}
+
+void McpTests::add_objects_is_one_undo_command() {
+    Fixture f;
+    QSignalSpy activity(&f.mcp, &McpDispatcher::activity);
+    bool error = false;
+    QString text;
+    const QJsonObject r = f.call(
+        "add_objects",
+        {{"objects",
+          QJsonArray{
+              QJsonObject{{"kind", "polyline"},
+                          {"type", "0x6"},
+                          {"label", QString::fromUtf8("Główna")},
+                          {"coords", QJsonArray{QJsonArray{52.105, 21.0}, QJsonArray{52.106, 21.002}}},
+                          {"fields", QJsonObject{{"endlevel", 1}, {"DirIndicator", 1}}}},
+              QJsonObject{{"kind", "poi"}, {"type", 0x2f06}, {"coords", QJsonArray{52.1055, 21.001}}},
+              // polygon z powtorzonym pierwszym wezlem i druga czescia (dziura)
+              QJsonObject{{"kind", "polygon"},
+                          {"type", "0x4e"},
+                          {"coords", QJsonArray{QJsonArray{QJsonArray{52.0, 21.0}, QJsonArray{52.0, 21.01},
+                                                           QJsonArray{52.01, 21.01}, QJsonArray{52.0, 21.0}},
+                                                QJsonArray{QJsonArray{52.002, 21.002}, QJsonArray{52.002, 21.004},
+                                                           QJsonArray{52.004, 21.004}}}}},
+          }}},
+        &error, &text);
+    QVERIFY2(!error, qPrintable(text));
+    QCOMPARE(r.value("ids").toArray(), (QJsonArray{3, 4, 5}));
+    QCOMPARE(f.stack.count(), 1);
+    QVERIFY(f.stack.undoText().startsWith("AI:"));
+    QCOMPARE(activity.count(), 1);
+    // obiekty sa na scenie
+    QVERIFY(f.scene.item_for_object(3));
+    const QString line = f.record(3);
+    QVERIFY2(line.contains(QString::fromUtf8("Label=Główna")), qPrintable(line));
+    QVERIFY(line.contains("EndLevel=1"));
+    QVERIFY(line.contains("DirIndicator=1"));
+    QVERIFY(line.contains("Data0=(52.10500,21.00000),(52.10600,21.00200)"));
+    QCOMPARE(f.record(4).section('\n', 1, 1), QString("Type=0x2f06"));
+    const QString polygon = f.record(5);
+    QCOMPARE(polygon.count("Data0="), 2);
+    QVERIFY(polygon.contains("Data0=(52.00000,21.00000),(52.00000,21.01000),(52.01000,21.01000)\n"));
+    // jedno Ctrl+Z cofa wszystko
+    f.stack.undo();
+    QCOMPARE(f.map->to_mp_string(), f.original);
+    f.stack.redo();
+    QCOMPARE(f.call("map_info").value("objects").toObject().value("poi").toInt(), 2);
+}
+
+void McpTests::add_objects_rejects_bad_input() {
+    Fixture f;
+    const auto add = [&](const QJsonObject& obj, const char* expected) {
+        bool error = false;
+        QString text;
+        f.call("add_objects", {{"objects", QJsonArray{obj}}}, &error, &text);
+        QVERIFY2(error, expected);
+        QVERIFY2(text.contains(QString::fromUtf8(expected)), qPrintable(text));
+    };
+    const QJsonArray line{QJsonArray{52.1, 21.0}, QJsonArray{52.2, 21.0}};
+    add({{"kind", "poi"}, {"type", "0x2f00"}, {"coords", line}}, "POI");
+    add({{"kind", "polyline"}, {"type", "0x6"}, {"coords", QJsonArray{QJsonArray{52.1, 21.0}}}}, "co najmniej 2");
+    add({{"kind", "polygon"}, {"type", "0x4e"}, {"coords", line}}, "co najmniej 3");
+    add({{"kind", "polyline"}, {"type", "zielony"}, {"coords", line}}, "type");
+    add({{"kind", "polyline"}, {"type", "0x6"}, {"coords", QJsonArray{QJsonArray{95.0, 21.0}, QJsonArray{52.2, 21.0}}}},
+        "poza zakresem");
+    add({{"kind", "polyline"}, {"type", "0x6"}, {"coords", line}, {"label", QString::fromUtf8("日本")}}, "cp1250");
+    add({{"kind", "polyline"}, {"type", "0x6"}, {"coords", line}, {"fields", QJsonObject{{"CityName", "X"}}}},
+        "nie jest zapisywane");
+    add({{"kind", "polyline"}, {"type", "0x6"}, {"coords", line}, {"fields", QJsonObject{{"Data1", "(1,2)"}}}},
+        "coords");
+    add({{"kind", "polyline"}, {"type", "0x6"}, {"coords", line}, {"level", 7}}, "level");
+    // blad w jednym obiekcie - nic nie dodano
+    bool error = false;
+    f.call("add_objects",
+           {{"objects", QJsonArray{QJsonObject{{"kind", "polyline"}, {"type", "0x6"}, {"coords", line}},
+                                   QJsonObject{{"kind", "poi"}, {"type", "0x6"}, {"coords", line}}}}},
+           &error);
+    QVERIFY(error);
+    QCOMPARE(f.stack.count(), 0);
+    QCOMPARE(f.map->to_mp_string(), f.original);
+}
+
+void McpTests::update_objects_fields_and_geometry() {
+    Fixture f;
+    bool error = false;
+    QString text;
+    QJsonObject r = f.call(
+        "update_objects",
+        {{"changes",
+          QJsonArray{
+              QJsonObject{{"id", 1},
+                          {"label", QString::fromUtf8("Długa")},
+                          {"fields", QJsonObject{{"DirIndicator", QJsonValue::Null}, {"StreetDesc", "opis"}}}},
+              QJsonObject{{"id", 0}, {"type", "0x2f00"}},  // bez zmian
+              QJsonObject{{"id", 2},
+                          {"geometry", QJsonObject{{"level", 0},
+                                                   {"coords", QJsonArray{QJsonArray{52.2, 21.1}, QJsonArray{52.2, 21.12},
+                                                                         QJsonArray{52.22, 21.11}}}}}}}}},
+        &error, &text);
+    QVERIFY2(!error, qPrintable(text));
+    QCOMPARE(r.value("changed").toArray(), (QJsonArray{1, 2}));
+    QCOMPARE(r.value("unchanged").toArray(), (QJsonArray{0}));
+    QCOMPARE(f.stack.count(), 1);
+    QString line = f.record(1);
+    QVERIFY(line.contains(QString::fromUtf8("Label=Długa")));
+    QVERIFY(!line.contains("DirIndicator"));
+    QVERIFY(line.contains("StreetDesc=opis"));
+    QVERIFY(line.contains("Numbers1=0,O,1,5,E,2,6"));  // geometria nietknieta
+    QVERIFY(f.record(2).contains("Data0=(52.20000,21.10000),(52.20000,21.12000),(52.22000,21.11000)\n"));
+
+    // nowa geometria Data0 linii z numeracja: numeracja usunieta, Data1 zostaje
+    r = f.call("update_objects",
+               {{"changes", QJsonArray{QJsonObject{
+                                {"id", 1},
+                                {"geometry", QJsonObject{{"level", 0},
+                                                         {"coords", QJsonArray{QJsonArray{52.1, 21.0},
+                                                                               QJsonArray{52.103, 21.004}}}}}}}}},
+               &error, &text);
+    QVERIFY2(!error, qPrintable(text));
+    QCOMPARE(r.value("numbering_dropped").toArray(), (QJsonArray{1}));
+    line = f.record(1);
+    QVERIFY(!line.contains("Numbers"));
+    QVERIFY(line.contains("Data0=(52.10000,21.00000),(52.10300,21.00400)\nData1="));
+    // usuniecie poziomu Data1
+    f.call("update_objects",
+           {{"changes", QJsonArray{QJsonObject{{"id", 1}, {"geometry", QJsonObject{{"level", 1}, {"coords", QJsonArray{}}}}}}}},
+           &error);
+    QVERIFY(!error);
+    QVERIFY(!f.record(1).contains("Data1"));
+    // ostatniego poziomu nie da sie usunac
+    f.call("update_objects",
+           {{"changes", QJsonArray{QJsonObject{{"id", 1}, {"geometry", QJsonObject{{"level", 0}, {"coords", QJsonArray{}}}}}}}},
+           &error, &text);
+    QVERIFY(error);
+    QCOMPARE(f.stack.count(), 3);
+    while (f.stack.canUndo()) f.stack.undo();
+    QCOMPARE(f.map->to_mp_string(), f.original);
+}
+
+void McpTests::delete_undo_redo() {
+    Fixture f;
+    bool error = false;
+    QJsonObject r = f.call("delete_objects", {{"ids", QJsonArray{0, 2}}}, &error);
+    QVERIFY(!error);
+    QCOMPARE(r.value("deleted").toArray(), (QJsonArray{0, 2}));
+    QCOMPARE(f.call("query_objects", {{"bbox", QJsonArray{52.0, 20.9, 52.3, 21.2}}}).value("total").toInt(), 1);
+    f.call("get_objects", {{"ids", QJsonArray{0}}}, &error);
+    QVERIFY(error);  // usuniety
+    r = f.call("undo");
+    QCOMPARE(r.value("undone").toArray().size(), 1);
+    QCOMPARE(f.map->to_mp_string(), f.original);
+    r = f.call("redo", {{"steps", 5}});
+    QCOMPARE(r.value("redone").toArray().size(), 1);
+    QCOMPARE(f.call("map_info").value("objects").toObject().value("poi").toInt(), 0);
+}
+
+void McpTests::show_and_screenshot() {
+    Fixture f;
+    bool error = false;
+    QJsonObject r = f.call("show", {{"ids", QJsonArray{1}}}, &error);
+    QVERIFY(!error);
+    QCOMPARE(r.value("selected").toInt(), 1);
+    const QJsonArray vb = r.value("view_bbox").toArray();
+    QVERIFY(vb.size() == 4);
+    // linia (52.100-52.102, 21.000-21.003) w widoku
+    QVERIFY(vb[0].toDouble() <= 52.1 && vb[2].toDouble() >= 52.102);
+    QVERIFY(vb[1].toDouble() <= 21.0 && vb[3].toDouble() >= 21.003);
+    // query_objects bez bbox - widoczny obszar
+    QVERIFY(f.call("query_objects").value("total").toInt() >= 1);
+
+    const QJsonObject response =
+        f.rpc("tools/call", {{"name", "screenshot"}, {"arguments", QJsonObject{{"max_size", 400}}}});
+    const QJsonArray content = response.value("result").toObject().value("content").toArray();
+    QCOMPARE(content.size(), 2);
+    const QJsonObject image = content[0].toObject();
+    QCOMPARE(image.value("type").toString(), QString("image"));
+    QCOMPARE(image.value("mimeType").toString(), QString("image/png"));
+    const QImage png = QImage::fromData(QByteArray::fromBase64(image.value("data").toString().toLatin1()), "PNG");
+    QVERIFY(!png.isNull());
+    QVERIFY(png.width() <= 400 && png.height() <= 400);
+}
+
+void McpTests::http_transport() {
+    Fixture f;
+    McpServer server(&f.mcp);
+    QVERIFY2(server.start(0), qPrintable(server.error_string()));
+    QVERIFY(server.running());
+    QVERIFY(server.url().endsWith(QString(":%1/mcp").arg(server.port())));
+    int status = 0;
+    QByteArray body;
+    QVERIFY(!http(server.port(), post(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}})"),
+                  &status, &body).isEmpty());
+    QCOMPARE(status, 200);
+    QCOMPARE(QJsonDocument::fromJson(body).object().value("result").toObject().value("protocolVersion").toString(),
+             QString("2025-06-18"));
+    // powiadomienie - 202 bez tresci
+    http(server.port(), post(R"({"jsonrpc":"2.0","method":"notifications/initialized"})"), &status, &body);
+    QCOMPARE(status, 202);
+    QVERIFY(body.isEmpty());
+    // wywolanie narzedzia zmieniajacego mape
+    http(server.port(),
+         post(R"({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_objects","arguments":{"ids":[0]}}})"),
+         &status, &body);
+    QCOMPARE(status, 200);
+    QVERIFY(f.map->objects()[0].deleted);
+    // bez SSE, obca strona, zly adres, bledny JSON
+    http(server.port(), "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n", &status, &body);
+    QCOMPARE(status, 405);
+    http(server.port(), post(R"({"jsonrpc":"2.0","id":3,"method":"ping"})", "Origin: https://evil.example\r\n"), &status,
+         &body);
+    QCOMPARE(status, 403);
+    http(server.port(), post(R"({"jsonrpc":"2.0","id":3,"method":"ping"})", "Origin: http://localhost:3000\r\n"), &status,
+         &body);
+    QCOMPARE(status, 200);
+    http(server.port(), "POST /inne HTTP/1.1\r\nContent-Length: 0\r\n\r\n", &status, &body);
+    QCOMPARE(status, 404);
+    http(server.port(), post("{zly"), &status, &body);
+    QCOMPARE(status, 400);
+    server.stop();
+    QVERIFY(!server.running());
+}
+
+QTEST_MAIN(McpTests)
+#include "test_mcp.moc"

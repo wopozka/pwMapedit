@@ -13,8 +13,10 @@
 // --index bsp i --bsp-depth dzialaja tez bez --bench (do sprawdzenia programu z indeksem BSP w reku).
 // --trail-icons on|off: ikony szlakow wlaczone/wylaczone bez zmiany zapisanego ustawienia (pomiar, zrzut).
 // --theme system|light|dark: motyw okna bez zmiany zapisanego ustawienia (zrzut ekranu).
+// --mcp: uruchom serwer MCP dla agenta AI (Tools -> Serwer MCP); --mcp-port N: na porcie N (wlacza tez --mcp).
 #include <QApplication>
 #include <memory>
+#include <optional>
 #include <QMessageBox>
 #include <QStyleFactory>
 #include <QElapsedTimer>
@@ -45,6 +47,8 @@ int main(int argc, char* argv[]) {
     bool index_given = false;
     QString trail_icons;
     QString theme;
+    bool mcp = false;
+    std::optional<quint16> mcp_port;
     const QStringList args = QApplication::arguments();
     for (int i = 1; i < args.size(); ++i) {
         if (args[i] == "--screenshot" && i + 1 < args.size())
@@ -63,7 +67,12 @@ int main(int argc, char* argv[]) {
             bench.zoom = args[++i].toInt();
         else if (args[i] == "--trail-icons" && i + 1 < args.size())
             trail_icons = args[++i].toLower();
-        else if (args[i] == "--theme" && i + 1 < args.size())
+        else if (args[i] == "--mcp")
+            mcp = true;
+        else if (args[i] == "--mcp-port" && i + 1 < args.size()) {
+            mcp = true;
+            mcp_port = static_cast<quint16>(args[++i].toUInt());
+        } else if (args[i] == "--theme" && i + 1 < args.size())
             theme = args[++i];
         else if (args[i] == "--zoom" && i + 1 < args.size())
             zoom = args[++i].toInt();
@@ -108,6 +117,7 @@ int main(int argc, char* argv[]) {
         });
     }
     window.show();
+    if (mcp) window.start_mcp_server(mcp_port);
     if (!screenshot.isEmpty()) {
         QObject::connect(&window, &pwm::gui::MainWindow::map_loaded, &window, [&](bool ok) {
             if (!ok) {

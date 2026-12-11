@@ -194,4 +194,21 @@ zmienia się w krzyżyk.
 - Program trzyma listę ostatnich plików w `.pwmapedit.ini` w katalogu użytkownika, a pobrane kafelki podkładu
   w `%LOCALAPPDATA%\pwMapEdit\cache\weblayers` (można je usunąć w dowolnej chwili).
 
+## 9. Agent AI (serwer MCP)
+
+Agent AI, np. Claude Code, może czytać i zmieniać otwartą mapę na polecenie („dodaj POI bankomat w…”,
+„nadaj wszystkim drogom 0x6 w widocznym obszarze EndLevel=1”). Komunikuje się z programem przez protokół MCP.
+
+- **Tools → Serwer MCP dla agenta AI** włącza serwer. Na pasku stanu pojawia się jego adres, domyślnie
+  `http://127.0.0.1:8765/mcp`. Serwer przyjmuje połączenia tylko z tego komputera. Włączenie nie jest
+  zapamiętywane. Z linii poleceń: `pwmapedit mapa.mp --mcp` albo `--mcp-port N`. Inny stały port ustawia klucz
+  `mcp_port` w `.pwmapedit.ini`.
+- Podłączenie w Claude Code (raz): `claude mcp add --transport http pwmapedit http://127.0.0.1:8765/mcp`.
+- Agent może: odczytać informacje o mapie i listę typów, wyszukać obiekty w obszarze, odczytać ich rekordy MP,
+  dodawać, zmieniać i usuwać obiekty, cofać i ponawiać, pokazać obiekty w widoku i zrobić zrzut widoku.
+- Zmiany widać od razu. Każde polecenie agenta to **jedna komenda undo** z opisem „AI: …”, więc **Ctrl+Z**
+  cofa całą jego operację. Pliku agent nie zapisuje – zapis zostaje w Twoich rękach.
+- Pola, których program jeszcze nie zapisuje (`CityName`, `RoadID` itd. – rozdział 8), są przez serwer
+  odrzucane, żeby zmiana nie przepadła po cichu.
+
 Nowe wersje: https://github.com/wopozka/pwMapedit/releases

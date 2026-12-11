@@ -38,6 +38,10 @@
 #include <QStatusBar>
 #include <QToolBar>
 #include <QUndoStack>
+#include <QSignalBlocker>
+
+#include "mcp_server.hpp"
+#include "mcp_tools.hpp"
 #include <QtConcurrent/QtConcurrentRun>
 
 #include "label_dialog.hpp"
@@ -100,6 +104,9 @@ MainWindow::MainWindow(const QString& icons_dir, QWidget* parent)
     status->addWidget(progress_bar_);
     status->addWidget(info_text_);
     status->addPermanentWidget(message_label_);
+    mcp_label_ = new QLabel(status);
+    mcp_label_->hide();
+    status->addPermanentWidget(mcp_label_);
     setStatusBar(status);
 
     scene_ = new MapScene(this);
@@ -156,6 +163,8 @@ MainWindow::MainWindow(const QString& icons_dir, QWidget* parent)
 }
 
 MainWindow::~MainWindow() {
+    // agent nie moze juz niczego zmienic w trakcie niszczenia okna
+    if (mcp_server_) mcp_server_->stop();
     // elementy sceny wskazuja na map_, wiec trzeba je usunac wczesniej
     if (load_watcher_) load_watcher_->waitForFinished();
     // widok nie moze odwolywac sie do linijki i sceny w trakcie ich niszczenia
@@ -490,6 +499,17 @@ void MainWindow::create_actions_and_menus() {
         for (QAction* act : {subtract, subtract_delete, viaducts, dead_ends, objects_separator})
             act->setVisible(true);
     });
+    tools_menu->addSeparator();
+    mcp_action_ = tools_menu->addAction(tr("Serwer &MCP dla agenta AI"));
+    mcp_action_->setCheckable(true);
+    mcp_action_->setToolTip(tr("Agent AI (np. Claude Code) może czytać i zmieniać otwartą mapę; "
+                               "każda jego zmiana to jedna komenda undo"));
+    connect(mcp_action_, &QAction::toggled, this, [this](bool on) {
+        if (on)
+            start_mcp_server();
+        else
+            stop_mcp_server();
+    });
     // narzedzie zmienione przez scene (np. zaznaczanie po utworzeniu obiektu) - zaznaczenie akcji
     connect(scene_, &MapScene::tool_changed, this, [this] {
         for (QAction* act : tools_group_->actions())
@@ -566,6 +586,47 @@ void MainWindow::update_window_title() {
 
 void MainWindow::show_message(const QString& text) {
     message_label_->setText(text);
+}
+
+bool MainWindow::start_mcp_server(std::optional<quint16> port) {
+    if (!mcp_server_) {
+        mcp_dispatcher_ = new McpDispatcher(scene_, view_, this);
+        mcp_dispatcher_->set_file_name_provider([this] { return map_file_name_; });
+        connect(mcp_dispatcher_, &McpDispatcher::activity, this, &MainWindow::show_message);
+        mcp_server_ = new McpServer(mcp_dispatcher_, this);
+    }
+    const quint16 listen_port =
+        port.value_or(static_cast<quint16>(settings_->value("mcp_port", McpServer::DEFAULT_PORT).toUInt()));
+    const bool ok = mcp_server_->start(listen_port);
+    update_mcp_status();
+    if (!ok) {
+        const QString text =
+            tr("Nie udało się uruchomić serwera MCP na porcie %1: %2").arg(listen_port).arg(mcp_server_->error_string());
+        if (quiet_)
+            show_message(text);
+        else
+            QMessageBox::warning(this, tr("Serwer MCP"), text);
+    }
+    return ok;
+}
+
+void MainWindow::stop_mcp_server() {
+    if (mcp_server_) mcp_server_->stop();
+    update_mcp_status();
+}
+
+void MainWindow::update_mcp_status() {
+    const bool on = mcp_server_ && mcp_server_->running();
+    {
+        const QSignalBlocker blocker(mcp_action_);
+        mcp_action_->setChecked(on);
+    }
+    mcp_label_->setVisible(on);
+    if (!on) return;
+    mcp_label_->setText(tr("MCP: %1").arg(mcp_server_->url()));
+    mcp_label_->setToolTip(tr("Serwer MCP dla agenta AI. Podłączenie w Claude Code:\n"
+                              "claude mcp add --transport http pwmapedit %1")
+                               .arg(mcp_server_->url()));
 }
 
 void MainWindow::set_progress(int value, int maximum) {
