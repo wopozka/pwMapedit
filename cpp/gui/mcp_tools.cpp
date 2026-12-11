@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "bookmarks.hpp"
 #include "commands.hpp"
 #include "map_items.hpp"
 #include "map_scene.hpp"
@@ -223,7 +224,7 @@ const char* TOOL_DEFINITIONS = R"json([
 {
   "name": "add_streets",
   "title": "Dodaj brakujące ulice",
-  "description": "Wyszukuje ulice w usłudze UUG GUGiK (jak Edit → Szukaj → Adresu; wymaga internetu) i dodaje je do mapy jako polilinie, tak jak Edit → Szukaj → Utwórz polilinię z ulicy: odcinki połączone w ciągłe linie, Label = urzędowa nazwa ulicy, Miasto = miejscowość, typ domyślnie 0x16 (Walkway). Dodawane są tylko dokładne trafienia w podanej miejscowości, leżące (choćby częściowo) w obszarze mapy. Ulice, które już są w mapie (droga o tej nazwie w tej miejscowości), są pomijane (skip_existing). Wynik: added, existing, not_found (powód i podobne nazwy do ponownej próby) oraz summary - przekaż użytkownikowi listę nieznalezionych ulic. Całe wywołanie to jedna komenda undo. Najwyżej 50 ulic naraz.",
+  "description": "Wyszukuje ulice w usłudze UUG GUGiK (jak Edit → Szukaj → Adresu; wymaga internetu) i dodaje je do mapy jako polilinie, tak jak Edit → Szukaj → Utwórz polilinię z ulicy: odcinki połączone w ciągłe linie, Label = urzędowa nazwa ulicy, Miasto = miejscowość, typ domyślnie 0x16 (Walkway). Dodawane są tylko dokładne trafienia w podanej miejscowości, leżące (choćby częściowo) w obszarze mapy. Ulice, które już są w mapie (droga o tej nazwie w tej miejscowości), są pomijane (skip_existing). Wynik: added, existing, not_found (powód i podobne nazwy do ponownej próby) oraz summary - przekaż użytkownikowi listę nieznalezionych ulic. Całe wywołanie to jedna komenda undo. W miejscu każdej dodanej ulicy powstaje bookmark \"miejscowość, ulica\" (menu Bookmarki), chyba że bookmarks=false. Najwyżej 50 ulic naraz.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -242,7 +243,8 @@ const char* TOOL_DEFINITIONS = R"json([
       },
       "type": {"type": ["string", "integer"], "description": "typ polilinii; domyślnie 0x16 (Walkway)"},
       "level": {"type": "integer", "minimum": 0, "maximum": 4, "default": 0},
-      "skip_existing": {"type": "boolean", "default": true}
+      "skip_existing": {"type": "boolean", "default": true},
+      "bookmarks": {"type": "boolean", "default": true, "description": "bookmark w miejscu każdej dodanej ulicy"}
     },
     "required": ["streets"]
   }
@@ -1203,6 +1205,8 @@ McpDispatcher::ToolResult McpDispatcher::tool_screenshot(const QJsonObject& args
     return r;
 }
 
+void McpDispatcher::set_bookmarks(Bookmarks* bookmarks) { bookmarks_ = bookmarks; }
+
 void McpDispatcher::tool_add_streets(const QJsonObject& args, std::function<void(const ToolResult&)> done) {
     struct Request {
         QString city, street;
@@ -1217,6 +1221,7 @@ void McpDispatcher::tool_add_streets(const QJsonObject& args, std::function<void
         long long type = DEFAULT_STREET_TYPE;
         int level = 0;
         bool skip_existing = true;
+        bool bookmarks = true;
         MapData* map = nullptr;
         std::function<void(const ToolResult&)> done;
         std::function<void(size_t)> start;
@@ -1247,6 +1252,7 @@ void McpDispatcher::tool_add_streets(const QJsonObject& args, std::function<void
                                                                            : DEFAULT_STREET_TYPE;
         job->level = int_arg(args, "level", 0, 0, MAX_DATA_LEVEL);
         job->skip_existing = args.value("skip_existing").toBool(true);
+        job->bookmarks = args.value("bookmarks").toBool(true);
     } catch (const std::exception& e) {
         job->done(error_result(QString::fromStdString(e.what())));
         return;
@@ -1336,6 +1342,28 @@ void McpDispatcher::tool_add_streets(const QJsonObject& args, std::function<void
                 QJsonObject o{{"city", req.city}, {"street", QString::fromStdString(out.address.street)}, {"ids", ids}};
                 if (fold(req.street) != fold(QString::fromStdString(out.address.street))) o["requested"] = req.street;
                 if (!out.note.isEmpty()) o["note"] = out.note;
+                if (job->bookmarks && bookmarks_) {
+                    // srodek obwiedni ulicy; widok przy przejsciu do bookmarka zachowuje skale
+                    GeoBBox b;
+                    for (const std::vector<GeoPoint>& part : out.address.geometry)
+                        for (const GeoPoint& g : part) {
+                            if (!b.valid) {
+                                b = GeoBBox{true, g.latitude, g.latitude, g.longitude, g.longitude};
+                            } else {
+                                b.S = std::min(b.S, g.latitude);
+                                b.N = std::max(b.N, g.latitude);
+                                b.W = std::min(b.W, g.longitude);
+                                b.E = std::max(b.E, g.longitude);
+                            }
+                        }
+                    if (b.valid) {
+                        const QString city =
+                            out.address.city.empty() ? req.city : QString::fromStdString(out.address.city);
+                        const QString name = city + ", " + QString::fromStdString(out.address.street);
+                        bookmarks_->add({name, (b.S + b.N) / 2, (b.W + b.E) / 2});
+                        o["bookmark"] = name;
+                    }
+                }
                 added_json.append(o);
             }
             emit activity(text);

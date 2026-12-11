@@ -26,6 +26,7 @@ namespace pwm::gui {
 
 class MapScene;
 class MapView;
+class Bookmarks;
 
 class McpDispatcher : public QObject {
     Q_OBJECT
@@ -50,6 +51,9 @@ public:
 
     // Nazwa otwartego pliku mapy (narzedzie map_info) - podaje okno.
     void set_file_name_provider(std::function<QString()> provider) { file_name_ = std::move(provider); }
+
+    // Lista bookmarkow okna: add_streets dodaje bookmark "miejscowosc, ulica" w miejscu kazdej dodanej ulicy.
+    void set_bookmarks(Bookmarks* bookmarks);
 
     // Definicje narzedzi (tools/list).
     static QJsonArray tool_definitions();
@@ -84,6 +88,7 @@ private:
 
     MapScene* scene_;
     QPointer<MapView> view_;
+    QPointer<Bookmarks> bookmarks_;
     std::function<QString()> file_name_;
     std::function<QUrl(const QString&)> address_url_provider_;
     QNetworkAccessManager* network_ = nullptr;

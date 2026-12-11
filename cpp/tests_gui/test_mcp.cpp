@@ -9,6 +9,7 @@
 #include <QtTest>
 #include <memory>
 
+#include "bookmarks.hpp"
 #include "map_scene.hpp"
 #include "map_styles.hpp"
 #include "map_view.hpp"
@@ -170,6 +171,7 @@ private slots:
     void delete_undo_redo();
     void show_and_screenshot();
     void add_streets_from_uug();
+    void bookmarks_list();
     void http_transport();
 };
 
@@ -451,6 +453,8 @@ void McpTests::show_and_screenshot() {
 void McpTests::add_streets_from_uug() {
     Fixture f;
     f.mcp.set_address_url_provider(uug_stub());
+    Bookmarks bookmarks;
+    f.mcp.set_bookmarks(&bookmarks);
     const QJsonObject args{
         {"streets", QJsonArray{QJsonObject{{"city", "Test"}, {"street", "Nowa"}},
                                QJsonObject{{"city", "Test"}, {"street", "Ulica"}},  // juz jest w mapie
@@ -485,6 +489,12 @@ void McpTests::add_streets_from_uug() {
     QVERIFY(record.contains("Miasto=Test"));
     QVERIFY(record.contains("Type=0x16"));  // Walkway, gdy nie podano typu
     QVERIFY(record.contains("Data0=(52.10050,21.00050),(52.10080,21.00100),(52.10120,21.00200)"));
+    // bookmark w srodku obwiedni dodanej ulicy
+    QCOMPARE(added[0].toObject().value("bookmark").toString(), QString("Test, Nowa"));
+    QCOMPARE(bookmarks.items().size(), 1);
+    QCOMPARE(bookmarks.items()[0].name, QString("Test, Nowa"));
+    QVERIFY(std::abs(bookmarks.items()[0].latitude - 52.10085) < 1e-9);
+    QVERIFY(std::abs(bookmarks.items()[0].longitude - 21.00125) < 1e-9);
 
     const QJsonArray existing = r.value("existing").toArray();
     QCOMPARE(existing.size(), 1);
@@ -514,6 +524,27 @@ void McpTests::add_streets_from_uug() {
                        });
     QVERIFY(got);
     QVERIFY(response.value("result").toObject().value("isError").toBool());
+}
+
+void McpTests::bookmarks_list() {
+    Bookmarks b;
+    QSignalSpy spy(&b, &Bookmarks::changed);
+    b.add({"Dom", 52.1, 21.0});
+    b.add({QString::fromUtf8("Łódź, Piotrkowska"), 51.76, 19.45});
+    b.add({"dom", 52.2, 21.1});  // ta sama nazwa - nowe miejsce, ta sama pozycja
+    b.add({"Trzeci", 50.0, 20.0});
+    QCOMPARE(spy.count(), 4);
+    QCOMPARE(b.items().size(), 3);
+    QCOMPARE(b.items()[0].name, QString("dom"));
+    QCOMPARE(b.items()[0].latitude, 52.2);
+    QCOMPARE(b.remove({2, 0, 7}), 2);
+    QCOMPARE(b.remove({}), 0);
+    QCOMPARE(spy.count(), 5);
+    QCOMPARE(b.items().size(), 1);
+    QCOMPARE(b.items()[0].name, QString::fromUtf8("Łódź, Piotrkowska"));
+    b.clear();
+    QVERIFY(b.items().isEmpty());
+    QCOMPARE(spy.count(), 6);
 }
 
 void McpTests::http_transport() {

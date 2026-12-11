@@ -33,6 +33,8 @@ class GpsDock;
 class Search;
 class McpDispatcher;
 class McpServer;
+class Bookmarks;
+struct Bookmark;
 
 struct LoadResult {
     std::unique_ptr<MapData> map;
@@ -83,6 +85,12 @@ public:
     bool start_mcp_server(std::optional<quint16> port = std::nullopt);
     void stop_mcp_server();
     McpServer* mcp_server() const { return mcp_server_; }
+    // Menu Bookmarki: miejsca zapamietane dla biezacej mapy (bez zapisu), wspolne z serwerem MCP.
+    Bookmarks* bookmarks() const { return bookmarks_; }
+    // Srodek widoku we wspolrzednych geograficznych (nullopt, gdy projekcja nie umie przeliczyc - UTM).
+    std::optional<GeoPoint> view_center() const;
+    // Centruje widok w miejscu bookmarka bez zmiany skali.
+    void go_to_bookmark(const Bookmark& bookmark);
 
 signals:
     void map_loaded(bool ok);
@@ -106,6 +114,11 @@ private slots:
     void cut_action();
     void paste_action();
     void go_to_position();
+    // Bookmarki -> Dodaj bookmark: nazwa z okna, miejsce = srodek widoku.
+    void add_bookmark();
+    // Bookmarki -> Usuń bookmarki: lista z polami wyboru.
+    void remove_bookmarks();
+    void fill_bookmarks_menu();
     void set_progress(int value, int maximum);
     void escape_pressed();
     void merge_polylines();
@@ -161,6 +174,8 @@ private:
     QActionGroup* web_layer_group_ = nullptr;
     QAction* last_web_layer_action_ = nullptr;
     QMenu* recent_files_menu_ = nullptr;
+    QMenu* bookmarks_menu_ = nullptr;
+    Bookmarks* bookmarks_ = nullptr;
     QSettings* settings_ = nullptr;
     QToolBar* toolbar_ = nullptr;
     QList<QPair<QPointer<QAction>, QString>> toolbar_icons_;
