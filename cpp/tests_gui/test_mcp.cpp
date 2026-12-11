@@ -7,6 +7,7 @@
 #include <QTcpSocket>
 #include <QUndoStack>
 #include <QtTest>
+#include <QTableWidget>
 #include <memory>
 
 #include "bookmarks.hpp"
@@ -536,6 +537,10 @@ void McpTests::street_list_parsing() {
     QCOMPARE(repair_polish_text(u("¯ó³kiewskiego")), u("Żółkiewskiego"));
     QCOMPARE(repair_polish_text(u("BiaÅ‚a")), u("Biała"));
     QCOMPARE(repair_polish_text(u("BiaĹ‚a")), u("Biała"));
+    // UTF-8 czytany jako Latin-2 (ISO-8859-2): bajt 0x82 zostaje znakiem sterujacym U+0082
+    QCOMPARE(repair_polish_text(QString("D") + QChar(0x0139) + QChar(0x0082) + "uga"), u("Długa"));
+    QCOMPARE(repair_polish_text(QString(QChar(0x0139)) + QChar(0x009A) + "wi" + QChar(0x00C4) + QChar(0x0099) + "tego"),
+             u("Świętego"));
     QCOMPARE(repair_polish_text(u("Łódź, Kórnik")), u("Łódź, Kórnik"));
     QCOMPARE(repair_polish_text(u("Kórnik")), u("Kórnik"));
     QCOMPARE(repair_polish_text(u("Akacjowa")), u("Akacjowa"));
@@ -568,6 +573,12 @@ void McpTests::street_list_parsing() {
     const QList<StreetListRow> broken = parse_street_list(u("-POMORSKIE,kartuski,Chmielno,Borzestowo,Œwiêtego-"));
     QCOMPARE(broken.size(), 1);
     QCOMPARE(broken[0].street, u("Świętego"));
+    // linie naprawiane osobno: poprawna linia ze "ś" obok zepsutej
+    const QList<StreetListRow> mixed = parse_street_list(QString("-X,y,z,Kraków,Śląska-\n-X,y,z,Kraków,D") + QChar(0x0139) +
+                                                         QChar(0x0082) + "uga-\n");
+    QCOMPARE(mixed.size(), 2);
+    QCOMPARE(mixed[0].street, u("Śląska"));
+    QCOMPARE(mixed[1].street, u("Długa"));
 }
 
 void McpTests::street_list_add_and_find() {
@@ -614,6 +625,15 @@ void McpTests::street_list_add_and_find() {
     QCOMPARE(f.stack.count(), commands + 1);
     f.stack.undo();
     QCOMPARE(f.map->to_mp_string(), f.original);
+
+    // reczna poprawka komorki: kodowanie naprawione, wynik wiersza skasowany
+    auto* table = dialog.findChild<QTableWidget*>();
+    QVERIFY(table);
+    table->item(2, 4)->setText(QString::fromUtf8("Bia³a"));
+    QCOMPARE(dialog.row(2).street, QString::fromUtf8("Biała"));
+    QCOMPARE(dialog.state(2), State::None);
+    QVERIFY(dialog.result_text(2).isEmpty());
+    QCOMPARE(dialog.state(0), State::Added);
 
     // Znajdz: ulica w mapie i podpowiedz dla fragmentu nazwy
     dialog.clear_rows();

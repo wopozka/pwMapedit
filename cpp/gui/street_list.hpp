@@ -5,6 +5,7 @@
 //    juz jest w mapie (droga o tej nazwie w tej miejscowosci), jest dodawana mimo to, a bookmark dostaje dopisek
 //    " - konflikt". Wszystkie dodane ulice to jedna komenda undo.
 //  * Znajdź - ulica szukana w mapie (jak Edit -> Szukaj -> Ulicy), bookmark w miejscu znalezionej.
+// Komorki mozna poprawic recznie (edycja kasuje wynik wiersza).
 // Wiersz znaleziony/dodany - zielony, konflikt - pomaranczowy, nieznaleziony - czerwony (powod w kolumnie Wynik).
 // Nie ma odpowiednika w wersji Python.
 #pragma once
@@ -24,6 +25,7 @@ class QNetworkAccessManager;
 class QNetworkReply;
 class QPushButton;
 class QTableWidget;
+class QTableWidgetItem;
 
 namespace pwm {
 class MapData;
@@ -39,8 +41,10 @@ struct StreetListRow {
     QString voivodeship, county, commune, city, street;
 };
 
-// Tekst z polskimi znakami zepsutymi przez zle kodowanie (cp1250 czytany jako cp1252/Latin-1, np. "Bia³a",
-// "Œwiêtego"; UTF-8 czytany jako cp1250/Latin-1, np. "BiaĹ‚a", "BiaÅ‚a") - naprawiony; poprawny bez zmian.
+// Tekst z polskimi znakami zepsutymi przez zle kodowanie - naprawiony; poprawny bez zmian. Kazda para kodowan
+// zapisu (UTF-8, cp1250, Latin-2) i odczytu (cp1252/Latin-1, cp1250, Latin-2), np. "Bia³a", "Œwiêtego" (cp1250 jako
+// cp1252), "BiaĹ‚a" (UTF-8 jako cp1250), "BiaÅ‚a" (UTF-8 jako Latin-1), "DĹ\u0082uga" (UTF-8 jako Latin-2).
+// Kazdy ciag znakow spoza ASCII naprawiany osobno.
 QString repair_polish_text(const QString& text);
 // Zawartosc pliku tekstowego: UTF-8 (tez z BOM), a gdy nie jest poprawnym UTF-8 - cp1250.
 QString decode_text_file(const QByteArray& data);
@@ -108,6 +112,8 @@ private:
     void update_buttons();
     void update_summary();
     void row_activated(int index);
+    // Komorka zmieniona przez uzytkownika.
+    void cell_edited(QTableWidgetItem* item);
 
     MapScene* scene_;
     QPointer<Bookmarks> bookmarks_;
@@ -119,6 +125,7 @@ private:
     QPushButton* paste_button_;
     QPushButton* file_button_;
     QPushButton* clear_button_;
+    QPushButton* new_row_button_;
     QPushButton* add_button_;
     QPushButton* find_button_;
     std::vector<Job> jobs_;

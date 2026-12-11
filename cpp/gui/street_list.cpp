@@ -14,11 +14,13 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QStringDecoder>
 #include <QTableWidget>
 #include <QUndoStack>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <map>
 #include <set>
@@ -38,6 +40,9 @@ namespace {
 constexpr int PARALLEL_REQUESTS = 4;  // rownolegle zapytania do UUG (nie obciazamy uslugi GUGiK)
 constexpr int NETWORK_TIMEOUT_MS = 30000;
 
+constexpr QAbstractItemView::EditTriggers EDIT_TRIGGERS =
+    QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed | QAbstractItemView::AnyKeyPressed;
+
 enum Column { ColVoivodeship, ColCounty, ColCommune, ColCity, ColStreet, ColResult, ColumnCount };
 constexpr int StateRole = Qt::UserRole;
 constexpr int LatitudeRole = Qt::UserRole + 1;
@@ -45,25 +50,84 @@ constexpr int LongitudeRole = Qt::UserRole + 2;
 
 // ---- naprawa kodowania ----
 
-// Znaki cp1252 dla bajtow 0x80-0x9F (0 - bajt niezdefiniowany; Latin-1 ma tam znaki sterujace U+0080-U+009F).
-constexpr char16_t CP1252_C1[32] = {
-    0x20AC, 0,      0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
-    0,      0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178};
+// Jednobajtowe kodowanie: znaki Unicode dla bajtow 0x80-0xFF (0 - bajt niezdefiniowany).
+using HighTable = std::array<char16_t, 128>;
 
-// Tekst jako bajty cp1252 (znaki U+0080-U+009F jak w Latin-1); false, gdy jest znak spoza tych kodowan.
-bool to_cp1252(const QString& text, std::string* out) {
+// cp1252 (dla 0x80-0x9F; dalej jak Latin-1).
+const HighTable& cp1252_table() {
+    static const HighTable table = [] {
+        constexpr char16_t c1[32] = {0x20AC, 0,      0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+                                     0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0,      0x017D, 0,
+                                     0,      0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                                     0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0,      0x017E, 0x0178};
+        HighTable t{};
+        for (int k = 0; k < 128; ++k) t[k] = k < 32 ? c1[k] : static_cast<char16_t>(0x80 + k);
+        return t;
+    }();
+    return table;
+}
+
+// cp1250 - z tablicy konwersji uzywanej przy wczytywaniu map.
+const HighTable& cp1250_table() {
+    static const HighTable table = [] {
+        HighTable t{};
+        for (int k = 0; k < 128; ++k) {
+            const QString u = QString::fromStdString(encoding::cp1250_to_utf8(std::string(1, static_cast<char>(0x80 + k))));
+            t[k] = u.size() == 1 && u[0] != QChar(0xFFFD) ? u[0].unicode() : 0;
+        }
+        return t;
+    }();
+    return table;
+}
+
+// ISO-8859-2 (Latin-2): 0x80-0x9F to znaki sterujace U+0080-U+009F.
+const HighTable& latin2_table() {
+    static const HighTable table = [] {
+        constexpr char16_t a0[96] = {
+            0x00A0, 0x0104, 0x02D8, 0x0141, 0x00A4, 0x013D, 0x015A, 0x00A7, 0x00A8, 0x0160, 0x015E, 0x0164, 0x0179, 0x00AD, 0x017D, 0x017B,
+            0x00B0, 0x0105, 0x02DB, 0x0142, 0x00B4, 0x013E, 0x015B, 0x02C7, 0x00B8, 0x0161, 0x015F, 0x0165, 0x017A, 0x02DD, 0x017E, 0x017C,
+            0x0154, 0x00C1, 0x00C2, 0x0102, 0x00C4, 0x0139, 0x0106, 0x00C7, 0x010C, 0x00C9, 0x0118, 0x00CB, 0x011A, 0x00CD, 0x00CE, 0x010E,
+            0x0110, 0x0143, 0x0147, 0x00D3, 0x00D4, 0x0150, 0x00D6, 0x00D7, 0x0158, 0x016E, 0x00DA, 0x0170, 0x00DC, 0x00DD, 0x0162, 0x00DF,
+            0x0155, 0x00E1, 0x00E2, 0x0103, 0x00E4, 0x013A, 0x0107, 0x00E7, 0x010D, 0x00E9, 0x0119, 0x00EB, 0x011B, 0x00ED, 0x00EE, 0x010F,
+            0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7, 0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9};
+        HighTable t{};
+        for (int k = 0; k < 128; ++k) t[k] = k < 32 ? static_cast<char16_t>(0x80 + k) : a0[k - 32];
+        return t;
+    }();
+    return table;
+}
+
+// Tekst jako bajty kodowania table; znaki sterujace U+0080-U+009F (bajt zle zdekodowany przez Latin-1/Latin-2)
+// jako te same bajty. false, gdy jest znak spoza kodowania.
+bool encode_single_byte(const QString& text, const HighTable& table, std::string* out) {
     out->clear();
     for (QChar ch : text) {
         const char16_t u = ch.unicode();
-        if (u < 0x100) {
+        if (u < 0x80) {
             out->push_back(static_cast<char>(u));
             continue;
         }
         int byte = -1;
-        for (int k = 0; k < 32; ++k)
-            if (CP1252_C1[k] == u) byte = 0x80 + k;
+        for (int k = 0; k < 128 && byte < 0; ++k)
+            if (table[k] == u) byte = 0x80 + k;
+        if (byte < 0 && u <= 0x9F) byte = u;
         if (byte < 0) return false;
         out->push_back(static_cast<char>(byte));
+    }
+    return true;
+}
+
+// Bajty w kodowaniu table; false, gdy jest bajt niezdefiniowany.
+bool decode_single_byte(const std::string& bytes, const HighTable& table, QString* out) {
+    out->clear();
+    for (char c : bytes) {
+        const auto b = static_cast<unsigned char>(c);
+        if (b < 0x80) {
+            out->append(QChar(b));
+            continue;
+        }
+        if (!table[b - 0x80]) return false;
+        out->append(QChar(table[b - 0x80]));
     }
     return true;
 }
@@ -110,30 +174,63 @@ std::optional<GeoPoint> objects_center(const MapData& map, const std::vector<siz
 
 }  // namespace
 
-QString repair_polish_text(const QString& text) {
+namespace {
+
+// Naprawa jednego ciagu znakow spoza ASCII (repair_polish_text).
+QString repair_run(const QString& text) {
+    // Tekst mogl byc zapisany w UTF-8, cp1250 albo Latin-2 i odczytany w innym z kodowan (cp1252/Latin-1,
+    // cp1250, Latin-2), np. "Bia³a" (cp1250 jako cp1252), "BiaĹ‚a" (UTF-8 jako cp1250), "DĹ\u0082uga" (UTF-8
+    // jako Latin-2). Probujemy wszystkich par i bierzemy tekst z najlepsza ocena (polskie litery, brak smieci).
+    // Dwa przebiegi - tekst zepsuty dwukrotnie.
+    struct Encoding {
+        const HighTable* table;  // nullptr - UTF-8
+    };
+    const Encoding sources[] = {{&cp1252_table()}, {&cp1250_table()}, {&latin2_table()}};
+    const Encoding targets[] = {{nullptr}, {&cp1250_table()}, {&latin2_table()}};
     QString best = text;
     int best_score = polish_score(text);
-    auto consider = [&](const QString& candidate) {
-        const int score = polish_score(candidate);
-        if (score > best_score) {
-            best = candidate;
-            best_score = score;
+    for (int pass = 0; pass < 2; ++pass) {
+        const QString current = best;
+        for (const Encoding& src : sources) {
+            std::string bytes;
+            if (!encode_single_byte(current, *src.table, &bytes)) continue;
+            for (const Encoding& dst : targets) {
+                if (dst.table == src.table) continue;
+                QString candidate;
+                const bool ok = dst.table ? decode_single_byte(bytes, *dst.table, &candidate) : from_utf8(bytes, &candidate);
+                if (!ok) continue;
+                const int score = polish_score(candidate);
+                if (score > best_score) {
+                    best = candidate;
+                    best_score = score;
+                }
+            }
         }
-    };
-    std::string bytes;
-    if (to_cp1252(text, &bytes)) {
-        // cp1250 pokazany jako cp1252/Latin-1 ("Bia³a")
-        consider(QString::fromStdString(encoding::cp1250_to_utf8(bytes)));
-        // UTF-8 pokazany jako cp1252/Latin-1 ("BiaÅ‚a")
-        QString utf8;
-        if (from_utf8(bytes, &utf8)) consider(utf8);
+        if (best == current) break;
     }
-    // UTF-8 pokazany jako cp1250 ("BiaĹ‚a")
-    bool ok = true;
-    const std::string cp1250 = encoding::utf8_to_cp1250(text.toStdString(), &ok);
-    QString utf8;
-    if (ok && from_utf8(cp1250, &utf8)) consider(utf8);
     return best;
+}
+
+}  // namespace
+
+QString repair_polish_text(const QString& text) {
+    // Kazdy ciag znakow spoza ASCII osobno: bajty znakow wielobajtowych UTF-8 nigdy nie sa ASCII, a kodowania
+    // jednobajtowe zamieniaja znak po znaku - dzieki temu poprawne slowa (np. "Kraków") nie przeszkadzaja
+    // w naprawie zepsutych w tej samej linii.
+    QString out;
+    out.reserve(text.size());
+    qsizetype i = 0;
+    while (i < text.size()) {
+        if (text[i].unicode() < 0x80) {
+            out.append(text[i++]);
+            continue;
+        }
+        qsizetype end = i;
+        while (end < text.size() && text[end].unicode() >= 0x80) ++end;
+        out.append(repair_run(text.mid(i, end - i)));
+        i = end;
+    }
+    return out;
 }
 
 QString decode_text_file(const QByteArray& data) {
@@ -146,9 +243,9 @@ QString decode_text_file(const QByteArray& data) {
 
 QList<StreetListRow> parse_street_list(const QString& input) {
     QList<StreetListRow> rows;
-    const QString text = repair_polish_text(input);
-    for (const QString& raw : text.split(QRegularExpression("[\r\n]+"), Qt::SkipEmptyParts)) {
-        QString line = strip_markers(QString(raw).remove(QChar(0xFEFF)));
+    for (const QString& raw : input.split(QRegularExpression("[\r\n]+"), Qt::SkipEmptyParts)) {
+        // kazda linia osobno - poprawne linie nie przeszkadzaja w naprawie zepsutych
+        QString line = strip_markers(repair_polish_text(QString(raw).remove(QChar(0xFEFF))));
         if (line.isEmpty()) continue;
         const QChar sep = line.contains('\t') ? QChar('\t') : line.contains(',') ? QChar(',') : QChar(';');
         QStringList f = line.split(sep);
@@ -191,7 +288,8 @@ StreetListDialog::StreetListDialog(MapScene* scene, Bookmarks* bookmarks, std::f
                                "<b>Dodaj</b> szuka ulic w usłudze UUG GUGiK i dodaje je do mapy (Walkway 0x16), "
                                "<b>Znajdź</b> szuka ich w mapie. Oba tworzą bookmarki „miejscowość/ulica”. "
                                "Działają na zaznaczonych wierszach, a bez zaznaczenia na wszystkich. "
-                               "Dwuklik na wierszu z wynikiem pokazuje to miejsce."),
+                               "Komórki można poprawić ręcznie (dwuklik, F2 albo pisanie). "
+                               "Dwuklik w kolumnie Wynik pokazuje znalezione miejsce."),
                             this);
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -200,10 +298,14 @@ StreetListDialog::StreetListDialog(MapScene* scene, Bookmarks* bookmarks, std::f
     table_->setHorizontalHeaderLabels(
         {tr("Województwo"), tr("Powiat"), tr("Gmina"), tr("Miejscowość"), tr("Ulica"), tr("Wynik")});
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table_->setEditTriggers(QAbstractItemView::EditKeyPressed | QAbstractItemView::AnyKeyPressed);
+    table_->setEditTriggers(EDIT_TRIGGERS);
     table_->horizontalHeader()->setStretchLastSection(true);
     table_->verticalHeader()->setDefaultSectionSize(table_->fontMetrics().height() + 6);
-    connect(table_, &QTableWidget::cellDoubleClicked, this, [this](int r, int) { row_activated(r); });
+    // dwuklik w komorce z danymi ja edytuje, w kolumnie Wynik - pokazuje miejsce
+    connect(table_, &QTableWidget::cellDoubleClicked, this, [this](int r, int c) {
+        if (c == ColResult) row_activated(r);
+    });
+    connect(table_, &QTableWidget::itemChanged, this, &StreetListDialog::cell_edited);
     layout->addWidget(table_, 1);
 
     auto* paste = new QShortcut(QKeySequence::Paste, table_, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
@@ -227,6 +329,16 @@ StreetListDialog::StreetListDialog(MapScene* scene, Bookmarks* bookmarks, std::f
     paste_button_ = new QPushButton(tr("&Wklej"), this);
     file_button_ = new QPushButton(tr("Wczytaj z &pliku…"), this);
     clear_button_ = new QPushButton(tr("Wy&czyść"), this);
+    new_row_button_ = new QPushButton(tr("&Nowy wiersz"), this);
+    new_row_button_->setToolTip(tr("Pusty wiersz do wpisania ulicy ręcznie"));
+    connect(new_row_button_, &QPushButton::clicked, this, [this] {
+        const int index = table_->rowCount();
+        table_->insertRow(index);
+        set_row(index, {});
+        table_->setCurrentCell(index, ColCity);
+        table_->editItem(table_->item(index, ColCity));
+        update_summary();
+    });
     add_button_ = new QPushButton(tr("&Dodaj"), this);
     find_button_ = new QPushButton(tr("&Znajdź"), this);
     auto* cancel = new QPushButton(tr("&Anuluj"), this);
@@ -241,6 +353,7 @@ StreetListDialog::StreetListDialog(MapScene* scene, Bookmarks* bookmarks, std::f
     connect(cancel, &QPushButton::clicked, this, &StreetListDialog::reject);
     buttons->addWidget(paste_button_);
     buttons->addWidget(file_button_);
+    buttons->addWidget(new_row_button_);
     buttons->addWidget(clear_button_);
     buttons->addStretch();
     buttons->addWidget(add_button_);
@@ -276,6 +389,7 @@ QString StreetListDialog::result_text(int index) const {
 }
 
 void StreetListDialog::set_row(int index, const StreetListRow& r) {
+    const QSignalBlocker blocker(table_);  // to nie edycja uzytkownika (cell_edited)
     const QString values[] = {r.voivodeship, r.county, r.commune, r.city, r.street};
     for (int c = 0; c < ColResult; ++c) table_->setItem(index, c, new QTableWidgetItem(values[c]));
     auto* result = new QTableWidgetItem;
@@ -336,6 +450,7 @@ QList<int> StreetListDialog::target_rows() const {
 void StreetListDialog::set_result(int index, State state, const QString& text, const Bookmark* bookmark) {
     QTableWidgetItem* result = table_->item(index, ColResult);
     if (!result) return;
+    const QSignalBlocker blocker(table_);  // to nie edycja uzytkownika (cell_edited)
     result->setText(text);
     result->setToolTip(text);
     result->setData(StateRole, static_cast<int>(state));
@@ -359,6 +474,19 @@ void StreetListDialog::set_result(int index, State state, const QString& text, c
         if (QTableWidgetItem* item = table_->item(index, c)) item->setBackground(brush);
 }
 
+void StreetListDialog::cell_edited(QTableWidgetItem* item) {
+    if (!item || item->column() >= ColResult) return;
+    // tekst wpisany albo poprawiony recznie: naprawa kodowania i wynik do ponownego wyszukania
+    const QString repaired = repair_polish_text(item->text()).trimmed();
+    if (repaired != item->text()) {
+        const QSignalBlocker blocker(table_);
+        item->setText(repaired);
+    }
+    if (state(item->row()) != State::None || !result_text(item->row()).isEmpty())
+        set_result(item->row(), State::None, QString());
+    update_summary();
+}
+
 void StreetListDialog::row_activated(int index) {
     const QTableWidgetItem* result = table_->item(index, ColResult);
     if (!result || !result->data(LatitudeRole).isValid() || !go_to_) return;
@@ -368,9 +496,9 @@ void StreetListDialog::row_activated(int index) {
 
 void StreetListDialog::update_buttons() {
     const bool idle = !busy();
-    for (QPushButton* b : {paste_button_, file_button_, clear_button_, add_button_, find_button_}) b->setEnabled(idle);
-    table_->setEditTriggers(idle ? QAbstractItemView::EditKeyPressed | QAbstractItemView::AnyKeyPressed
-                                 : QAbstractItemView::NoEditTriggers);
+    for (QPushButton* b : {paste_button_, file_button_, clear_button_, new_row_button_, add_button_, find_button_})
+        b->setEnabled(idle);
+    table_->setEditTriggers(idle ? EDIT_TRIGGERS : QAbstractItemView::NoEditTriggers);
 }
 
 void StreetListDialog::update_summary() {
