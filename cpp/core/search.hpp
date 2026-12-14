@@ -92,18 +92,28 @@ std::vector<std::vector<GeoPoint>> merge_line_parts(const std::vector<std::vecto
 std::string fold_cp1250(std::string_view cp1250);
 // Label bez kodow Garmina (~[0x05] itd., tez znaki sterujace 0x01-0x1f) i bialych znakow na koncach (cp1250).
 std::string strip_label_codes(std::string_view cp1250);
+// Nazwa ulicy z Label (cp1250): jak strip_label_codes, a dodatkowo bez numeru drogi po kodzie oznaczenia
+// (~[0x01]-~[0x06], ~[0x1c], ~[0x1e], ~[0x1f], tez jako surowy bajt) - pomijane jest slowo zaraz po kodzie, jesli
+// zawiera cyfre: "~[0x05]12 Piotrkowska" -> "Piotrkowska", "~[0x04]S8~[0x05]8 Krakowska" -> "Krakowska".
+// Sam numer ("~[0x05]12") - wynik strip_label_codes ("12").
+std::string street_name(std::string_view cp1250);
+// Slowa tekstu po fold_cp1250; separatory: spacja, - . , / ( ) " '.
+std::vector<std::string> street_words(std::string_view folded);
 
 struct StreetMatch {
-    std::string label;  // nazwa (cp1250, bez kodow)
+    std::string label;  // nazwa ulicy (cp1250, street_name - bez kodow i numeru drogi)
     std::string city;   // miejscowosc (cp1250), pusta - obiekt bez miejscowosci
     std::vector<size_t> objects;  // indeksy obiektow w MapData
+    bool exact = false;  // te same slowa co zapytanie, w dowolnej kolejnosci (z numerem drogi albo bez)
 };
 
-// Obiekty (accept - np. tylko drogi), ktorych nazwa (Label, Label2, Label3) zawiera street, a miejscowosc
-// (Miasto=, CityName, miasta z numeracji) zawiera city; porownanie przez fold_cp1250, pusty city - dowolna
-// miejscowosc. Wyniki zgrupowane po (nazwa, miejscowosc); najpierw dokladne zgodnosci nazwy, potem miejscowosci,
-// dalej alfabetycznie.
-// Zapytanie w cp1250. Najwyzej limit grup.
+// Obiekty (accept - np. tylko drogi), ktorych nazwa (Label, Label2, Label3, bez kodow) zawiera kazde slowo
+// zapytania street (jako fragment, w dowolnej kolejnosci), a miejscowosc (Miasto=, CityName, miasta z numeracji)
+// zawiera city; porownanie przez fold_cp1250, pusty city - dowolna miejscowosc. Wyniki zgrupowane po
+// (street_name, miejscowosc) - odcinki z numerem drogi i bez niego to jedna ulica. Kolejnosc: najpierw te same
+// slowa co zapytanie (exact), potem zapytanie jako ciagly fragment nazwy, potem slowa rozrzucone; dalej dokladna
+// miejscowosc, miejscowosc i nazwa alfabetycznie.
+// Zapytanie w cp1250. Najwyzej limit grup (pierwsze w tej kolejnosci).
 std::vector<StreetMatch> find_streets(const MapData& map, std::string_view street, std::string_view city,
                                       const std::function<bool(const MapObject&)>& accept, size_t limit = 500);
 

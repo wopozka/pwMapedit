@@ -17,6 +17,7 @@
 #include "map_view.hpp"
 #include "mcp_server.hpp"
 #include "mcp_tools.hpp"
+#include "misc.hpp"
 
 using namespace pwm;
 using namespace pwm::gui;
@@ -175,6 +176,7 @@ private slots:
     void add_streets_from_uug();
     void street_list_parsing();
     void street_list_add_and_find();
+    void existing_street_objects_by_words();
     void http_transport();
 };
 
@@ -646,6 +648,24 @@ void McpTests::street_list_add_and_find() {
     QCOMPARE(bookmarks.items().size(), 1);
     QCOMPARE(bookmarks.items()[0].name, QString("Test/Ulica"));
     QVERIFY(std::abs(bookmarks.items()[0].latitude - 52.101) < 1e-6);
+}
+
+void McpTests::existing_street_objects_by_words() {
+    // ta sama ulica: numer drogi po kodzie oznaczenia pomijany, te same slowa w dowolnej kolejnosci;
+    // czesc slow to tylko podobna ulica
+    MapData map;
+    map.load_from_string(encoding::utf8_to_cp1250(
+        "[IMG ID]\nName=x\n[END-IMG ID]\n\n"
+        "[POLYLINE]\nType=0x3\nLabel=~[0x05]91 Marii Skłodowskiej-Curie\nData0=(51.7,19.5),(51.71,19.51)\n"
+        "Miasto=Łódź\n[END]\n\n"
+        "[POLYLINE]\nType=0x6\nLabel=Marii Skłodowskiej-Curie\nData0=(51.71,19.51),(51.72,19.52)\nMiasto=Łódź\n[END]\n\n"
+        "[POLYLINE]\nType=0x6\nLabel=~[0x1e]12 Polna Dolna\nData0=(51.8,19.5),(51.81,19.51)\nMiasto=Łódź\n[END]\n"));
+    auto u = [](const char* s) { return QString::fromUtf8(s); };
+    QCOMPARE(existing_street_objects(map, u("Skłodowskiej-Curie Marii"), u("Łódź"), 0x16), (std::vector<size_t>{0, 1}));
+    QCOMPARE(existing_street_objects(map, u("marii sklodowskiej curie"), u("lodz"), 0x16), (std::vector<size_t>{0, 1}));
+    QVERIFY(existing_street_objects(map, u("Skłodowskiej"), u("Łódź"), 0x16).empty());
+    QCOMPARE(existing_street_objects(map, u("Polna Dolna"), u("Łódź"), 0x16), (std::vector<size_t>{2}));
+    QVERIFY(existing_street_objects(map, u("Polna"), u("Łódź"), 0x16).empty());
 }
 
 void McpTests::http_transport() {

@@ -61,6 +61,34 @@ TEST(search_fold_and_strip) {
     CHECK_EQ(strip_label_codes("\x1e" "Al. Kościuszki "), std::string("Al. Kościuszki"));
 }
 
+TEST(search_street_name_skips_road_number) {
+    // kazdy kod oznaczenia drogi, zapisany jako ~[0x..] i jako surowy bajt
+    for (const char* code : {"0x01", "0x02", "0x03", "0x04", "0x05", "0x06", "0x1c", "0x1e", "0x1f", "0x1E"}) {
+        CHECK_EQ(street_name(std::string("~[") + code + "]12 Piotrkowska"), std::string("Piotrkowska"));
+        const char raw = static_cast<char>(std::stoi(code, nullptr, 16));
+        CHECK_EQ(street_name(std::string(1, raw) + "DK12 Piotrkowska"), std::string("Piotrkowska"));
+    }
+    // kilka oznaczen z rzedu, numer z litera, spacja po kodzie
+    CHECK_EQ(street_name("~[0x04]S8~[0x05]8 Krakowska"), std::string("Krakowska"));
+    CHECK_EQ(street_name("~[0x04]S8 ~[0x05]8 Krakowska"), std::string("Krakowska"));
+    CHECK_EQ(street_name("~[0x05] 12 Piotrkowska"), std::string("Piotrkowska"));
+    // oznaczenie w srodku nazwy - bez podwojnej spacji
+    CHECK_EQ(street_name("Al. ~[0x05]12 Kościuszki"), std::string("Al. Kościuszki"));
+    // slowo bez cyfry to juz nazwa
+    CHECK_EQ(street_name("~[0x1e]Piotrkowska"), std::string("Piotrkowska"));
+    // sam numer drogi - zostaje numer
+    CHECK_EQ(street_name("~[0x05]12"), std::string("12"));
+    // inne kody tylko usuwane, numer zostaje
+    CHECK_EQ(street_name("~[0x1d]12 Piotrkowska"), std::string("12 Piotrkowska"));
+    CHECK_EQ(street_name(" Piotrkowska "), std::string("Piotrkowska"));
+    CHECK_EQ(street_name("3 Maja"), std::string("3 Maja"));
+
+    using Words = std::vector<std::string>;
+    CHECK(street_words("marii sklodowskiej-curie") == (Words{"marii", "sklodowskiej", "curie"}));
+    CHECK(street_words(" al. jana pawla ii (dk12)/ ") == (Words{"al", "jana", "pawla", "ii", "dk12"}));
+    CHECK(street_words(" - ").empty());
+}
+
 TEST(search_find_streets) {
     using pwm::encoding::utf8_to_cp1250;
     pwm::MapData map;
@@ -72,7 +100,10 @@ TEST(search_find_streets) {
         "[POLYLINE]\nType=0x6\nLabel=Mała Piotrkowska\nData0=(51.7,19.4),(51.71,19.41)\nCityName=Łódź\n[END]\n\n"
         "[POLYLINE]\nType=0x6\nLabel=Piotrkowska\nData0=(51.8,19.3),(51.81,19.31)\nMiasto=Aleksandrów Łódzki\n[END]\n\n"
         "[POLYLINE]\nType=0x6\nLabel=Piotrkowska\nData0=(51.75,19.45),(51.76,19.46)\nMiasto=Łódź\n[END]\n\n"
-        "[POLYLINE]\nType=0x18\nLabel=Piotrkowska\nData0=(51.0,19.0),(51.1,19.1)\nMiasto=Szczerców\n[END]\n"));
+        "[POLYLINE]\nType=0x18\nLabel=Piotrkowska\nData0=(51.0,19.0),(51.1,19.1)\nMiasto=Szczerców\n[END]\n\n"
+        "[POLYLINE]\nType=0x6\nLabel=Piotrkowska\nData0=(51.36,19.86),(51.36,19.87)\nMiasto=Sulejów\n[END]\n\n"
+        "[POLYLINE]\nType=0x3\nLabel=~[0x05]91 Marii Skłodowskiej-Curie\nData0=(51.7,19.5),(51.71,19.51)\n"
+        "Miasto=Łódź\n[END]\n"));
     auto roads = [](const pwm::MapObject& o) { return o.type && *o.type != 0x18; };
 
     auto all = find_streets(map, utf8_to_cp1250("piotrkowska"), "", roads);
@@ -80,8 +111,21 @@ TEST(search_find_streets) {
     // najpierw dokladne nazwy (Szczercow - dwa odcinki w jednej grupie), potem pozostale
     CHECK_EQ(all[0].label, std::string("Piotrkowska"));
     CHECK_EQ(all[0].city, utf8_to_cp1250("Aleksandrów Łódzki"));
-    CHECK_EQ(all[2].city, utf8_to_cp1250("Szczerców"));
-    CHECK_EQ(all[2].objects.size(), size_t(2));
+    CHECK(all[0].exact);
+    // Sulejow: odcinek z numerem drogi (~[0x05]12) i bez numeru to jedna, dokladna ulica
+    CHECK_EQ(all[2].city, utf8_to_cp1250("Sulejów"));
+    CHECK_EQ(all[2].label, std::string("Piotrkowska"));
+    CHECK(all[2].objects == (std::vector<size_t>{2, 7}));
+    CHECK(all[2].exact);
+    CHECK_EQ(all[3].city, utf8_to_cp1250("Szczerców"));
+    CHECK_EQ(all[3].objects.size(), size_t(2));
+    CHECK_EQ(all[4].label, utf8_to_cp1250("Mała Piotrkowska"));
+    CHECK(!all[4].exact);
+    // limit - najlepsze grupy, nie pierwsze w pliku
+    auto two = find_streets(map, "piotrkowska", "", roads, 2);
+    CHECK_EQ(two.size(), size_t(2));
+    CHECK_EQ(two[0].city, utf8_to_cp1250("Aleksandrów Łódzki"));
+    CHECK_EQ(two[1].city, utf8_to_cp1250("Łódź"));
     // "Łódź" pasuje tez do "Aleksandrów Łódzki", ale dokladna miejscowosc jest pierwsza
     auto lodz_exact = find_streets(map, "Piotrkowska", utf8_to_cp1250("Łódź"), roads);
     CHECK_EQ(lodz_exact.size(), size_t(3));  // tez "Mała Piotrkowska" w Łodzi
@@ -92,11 +136,31 @@ TEST(search_find_streets) {
     CHECK_EQ(mala.size(), size_t(1));
     CHECK_EQ(mala[0].label, utf8_to_cp1250("Mała Piotrkowska"));
 
+    // slowa w dowolnej kolejnosci; "mala piotrkowska" w innej kolejnosci to te same slowa
+    auto mala_words = find_streets(map, "piotrkowska mala", "lodz", roads);
+    CHECK_EQ(mala_words.size(), size_t(1));
+    CHECK(mala_words[0].exact);
+
+    // numer drogi pasuje tylko do odcinka z numerem
     auto sulejow = find_streets(map, "12 piotr", "sulej", roads);
     CHECK_EQ(sulejow.size(), size_t(1));
     CHECK_EQ(sulejow[0].objects.size(), size_t(1));
+    CHECK(find_streets(map, "12 piotrkowska", "sulej", roads)[0].exact);
+
+    // czesc nazwy: kazde slowo osobno, w dowolnej kolejnosci; numer drogi pominiety w nazwie
+    for (const char* query : {"Marii", "Skłodowskiej", "Skłodowskiej Marii", "Marii Curie", "skłod mar"}) {
+        auto found = find_streets(map, utf8_to_cp1250(query), utf8_to_cp1250("Łódź"), roads);
+        CHECK_EQ(found.size(), size_t(1));
+        CHECK_EQ(found[0].label, utf8_to_cp1250("Marii Skłodowskiej-Curie"));
+        CHECK(!found[0].exact);
+    }
+    // te same slowa (kolejnosc TERYT, myslnik jak spacja) - exact
+    for (const char* query : {"Skłodowskiej-Curie Marii", "Marii Skłodowskiej Curie", "91 Marii Skłodowskiej-Curie"})
+        CHECK(find_streets(map, utf8_to_cp1250(query), "", roads).at(0).exact);
+    CHECK(find_streets(map, utf8_to_cp1250("Marii Kopernika"), "", roads).empty());
 
     CHECK(find_streets(map, "", "", roads).empty());
+    CHECK(find_streets(map, " - ", "", roads).empty());
     CHECK(find_streets(map, "Piotrkowska", "Warszawa", roads).empty());
 }
 

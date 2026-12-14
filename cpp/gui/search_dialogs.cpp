@@ -468,7 +468,8 @@ void Search::search_street() {
     city_edit->setPlaceholderText(tr("dowolna"));
     form->addRow(tr("&Ulica:"), street_edit);
     form->addRow(tr("&Miejscowość:"), city_edit);
-    form->addRow(new QLabel(tr("Fragment nazwy wystarczy; wielkość liter i polskie znaki nie mają znaczenia."),
+    form->addRow(new QLabel(tr("Wystarczą fragmenty słów w dowolnej kolejności; wielkość liter i polskie znaki "
+                               "nie mają znaczenia."),
                             &dialog));
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     form->addRow(buttons);
@@ -579,11 +580,11 @@ std::vector<size_t> existing_street_objects(const MapData& map, const QString& s
     auto roads = [type](const MapObject& o) {
         return o.kind() == ObjectKind::Polyline && o.type && (MapStyles::is_road(*o.type) || *o.type == type);
     };
+    // te same slowa w dowolnej kolejnosci, numer drogi przed nazwa pomijany (StreetMatch::exact)
     std::vector<size_t> ids;
-    const std::string key = fold_utf8(street);
     for (const search::StreetMatch& m : search::find_streets(map, encoding::utf8_to_cp1250(street.trimmed().toStdString()),
                                                              encoding::utf8_to_cp1250(city.trimmed().toStdString()), roads))
-        if (search::fold_cp1250(m.label) == key) ids.insert(ids.end(), m.objects.begin(), m.objects.end());
+        if (m.exact) ids.insert(ids.end(), m.objects.begin(), m.objects.end());
     return ids;
 }
 

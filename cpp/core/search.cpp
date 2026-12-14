@@ -4,7 +4,6 @@
 #include <cmath>
 #include <optional>
 #include <map>
-#include <set>
 #include <utility>
 
 #include "map_data.hpp"
@@ -263,6 +262,38 @@ char fold_byte(unsigned char c) {
 
 bool is_space(char c) { return c == ' ' || c == '\t'; }
 
+// Kod Garmina od pozycji i: zapis "~[...]" (dlugosc z nawiasami, wartosc z "0xNN", -1 gdy nie liczba) albo
+// znak sterujacy 0x01-0x1f poza tabulatorem (dlugosc 1). 0 - nie kod.
+size_t label_code_at(std::string_view s, size_t i, long long* value) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c == '~' && i + 1 < s.size() && s[i + 1] == '[') {
+        const size_t close = s.find(']', i);
+        if (close == std::string_view::npos) return 0;
+        *value = py::to_int(s.substr(i + 2, close - i - 2), 16).value_or(-1);
+        return close - i + 1;
+    }
+    if (c < 0x20 && c != '\t' && c != 0) {
+        *value = c;
+        return 1;
+    }
+    return 0;
+}
+
+// Kody oznaczenia drogi (tarcze numerow) i separatory, po ktorych w UMP stoi numer drogi.
+bool is_road_mark(long long code) {
+    return (code >= 0x01 && code <= 0x06) || code == 0x1c || code == 0x1e || code == 0x1f;
+}
+
+bool is_word_separator(char c) {
+    return c == ' ' || c == '-' || c == '.' || c == ',' || c == '/' || c == '(' || c == ')' || c == '"' || c == '\'';
+}
+
+std::vector<std::string> sorted_words(std::string_view folded) {
+    std::vector<std::string> words = street_words(folded);
+    std::sort(words.begin(), words.end());
+    return words;
+}
+
 // Miejscowosci obiektu (cp1250): Miasto= (UMP), CityName, miasta z numeracji Data0.
 std::vector<std::string> object_cities(const MapObject& obj) {
     std::vector<std::string> cities;
@@ -324,32 +355,98 @@ std::string strip_label_codes(std::string_view cp1250) {
     return std::string(py::strip(out));
 }
 
+std::string street_name(std::string_view cp1250) {
+    std::string out;
+    out.reserve(cp1250.size());
+    size_t i = 0;
+    while (i < cp1250.size()) {
+        long long code = -1;
+        const size_t length = label_code_at(cp1250, i, &code);
+        if (!length) {
+            out += cp1250[i++];
+            continue;
+        }
+        i += length;
+        if (!is_road_mark(code)) continue;
+        // slowo zaraz po kodzie (do bialego znaku albo nastepnego kodu) - numer drogi, jesli ma cyfre
+        size_t begin = i;
+        while (begin < cp1250.size() && is_space(cp1250[begin])) ++begin;
+        size_t end = begin;
+        long long next = -1;
+        while (end < cp1250.size() && !is_space(cp1250[end]) && !label_code_at(cp1250, end, &next)) ++end;
+        const std::string_view word = cp1250.substr(begin, end - begin);
+        if (std::none_of(word.begin(), word.end(), [](char c) { return c >= '0' && c <= '9'; })) continue;
+        i = end;
+        // spacje po numerze tylko wtedy, gdy nazwa jeszcze sie nie zaczela albo konczy sie spacja (bez podwojnych)
+        if (out.empty() || is_space(out.back()))
+            while (i < cp1250.size() && is_space(cp1250[i])) ++i;
+    }
+    const std::string_view name = py::strip(out);
+    if (name.empty()) return strip_label_codes(cp1250);
+    return std::string(name);
+}
+
+std::vector<std::string> street_words(std::string_view folded) {
+    std::vector<std::string> words;
+    std::string word;
+    for (char c : folded) {
+        if (!is_word_separator(c)) {
+            word += c;
+        } else if (!word.empty()) {
+            words.push_back(std::move(word));
+            word.clear();
+        }
+    }
+    if (!word.empty()) words.push_back(std::move(word));
+    return words;
+}
+
 std::vector<StreetMatch> find_streets(const MapData& map, std::string_view street, std::string_view city,
                                       const std::function<bool(const MapObject&)>& accept, size_t limit) {
     const std::string street_key = fold_cp1250(street);
     const std::string city_key = fold_cp1250(city);
-    if (street_key.empty()) return {};
+    const std::vector<std::string> query_words = street_words(street_key);
+    if (query_words.empty()) return {};
+    const std::vector<std::string> query_sorted = sorted_words(street_key);
 
+    // dopasowanie nazwy: te same slowa, zapytanie jako ciagly fragment, slowa rozrzucone
+    enum Rank { SameWords = 0, Phrase = 1, Words = 2 };
     struct Group {
         StreetMatch match;
-        bool exact = false;       // nazwa rowna zapytaniu
+        int rank = Words;
         bool exact_city = false;  // miejscowosc rowna zapytaniu (albo zapytanie bez miejscowosci)
         std::string label_key, city_key;
     };
     std::map<std::pair<std::string, std::string>, size_t> group_index;
     std::vector<Group> groups;
 
+    struct Label {
+        std::string name, key;  // street_name i jej fold_cp1250
+        int rank;
+    };
     const std::vector<MapObject>& objects = map.objects();
     for (size_t i = 0; i < objects.size(); ++i) {
         const MapObject& obj = objects[i];
         if (obj.deleted || (accept && !accept(obj))) continue;
-        std::vector<std::pair<std::string, std::string>> labels;  // (nazwa, klucz)
+        std::vector<Label> labels;
         for (const auto* label : {&obj.label1, &obj.label2, &obj.label3}) {
             if (!*label) continue;
-            std::string name = strip_label_codes(**label);
-            std::string key = fold_cp1250(name);
-            if (key.find(street_key) == std::string::npos) continue;
-            labels.emplace_back(std::move(name), std::move(key));
+            // slowa szukane w calym Label bez kodow (z numerem drogi - "12 piotr" tez pasuje)
+            const std::string full_key = fold_cp1250(strip_label_codes(**label));
+            const bool all_words = std::all_of(query_words.begin(), query_words.end(), [&](const std::string& w) {
+                return full_key.find(w) != std::string::npos;
+            });
+            if (!all_words) continue;
+            Label l;
+            l.name = street_name(**label);
+            l.key = fold_cp1250(l.name);
+            if (sorted_words(l.key) == query_sorted || sorted_words(full_key) == query_sorted)
+                l.rank = SameWords;
+            else if (full_key.find(street_key) != std::string::npos)
+                l.rank = Phrase;
+            else
+                l.rank = Words;
+            labels.push_back(std::move(l));
         }
         if (labels.empty()) continue;
         std::vector<std::string> cities = object_cities(obj);
@@ -357,34 +454,37 @@ std::vector<StreetMatch> find_streets(const MapData& map, std::string_view stree
         for (const std::string& obj_city : cities) {
             const std::string obj_city_key = fold_cp1250(obj_city);
             if (!city_key.empty() && obj_city_key.find(city_key) == std::string::npos) continue;
-            std::set<std::string> used;  // ten sam obiekt raz w grupie, nawet gdy pasuje kilka jego nazw
-            for (const auto& [name, key] : labels) {
-                if (!used.insert(key).second) continue;
-                const auto map_key = std::make_pair(key, obj_city_key);
+            for (const Label& l : labels) {
+                const auto map_key = std::make_pair(l.key, obj_city_key);
                 auto it = group_index.find(map_key);
                 if (it == group_index.end()) {
-                    if (groups.size() >= limit) continue;
                     it = group_index.emplace(map_key, groups.size()).first;
                     Group g;
-                    g.match.label = name;
+                    g.match.label = l.name;
                     g.match.city = obj_city;
-                    g.exact = key == street_key;
                     g.exact_city = city_key.empty() || obj_city_key == city_key;
-                    g.label_key = key;
+                    g.label_key = l.key;
                     g.city_key = obj_city_key;
                     groups.push_back(std::move(g));
                 }
-                std::vector<size_t>& objs = groups[it->second].match.objects;
+                Group& g = groups[it->second];
+                // odcinki tej samej ulicy z numerem drogi i bez - najlepsze dopasowanie w grupie
+                g.rank = std::min(g.rank, l.rank);
+                g.match.exact = g.rank == SameWords;
+                // ten sam obiekt raz w grupie, nawet gdy pasuje kilka jego nazw
+                std::vector<size_t>& objs = g.match.objects;
                 if (objs.empty() || objs.back() != i) objs.push_back(i);
             }
         }
     }
+    // wszystkie grupy sortowane przed obcieciem do limit - najlepsze dopasowania nie wypadaja z listy
     std::stable_sort(groups.begin(), groups.end(), [](const Group& a, const Group& b) {
-        if (a.exact != b.exact) return a.exact;
+        if (a.rank != b.rank) return a.rank < b.rank;
         if (a.exact_city != b.exact_city) return a.exact_city;
         if (a.city_key != b.city_key) return a.city_key < b.city_key;
         return a.label_key < b.label_key;
     });
+    if (groups.size() > limit) groups.resize(limit);
     std::vector<StreetMatch> result;
     result.reserve(groups.size());
     for (Group& g : groups) result.push_back(std::move(g.match));
