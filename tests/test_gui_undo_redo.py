@@ -9,6 +9,7 @@ pytest.importorskip('PyQt6')
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PyQt6.QtCore import QPointF
+from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QApplication
 
 import map_items
@@ -78,6 +79,21 @@ def test_pasted_polyline_keeps_position_after_undo_redo(window, tmp_path):
     window.view.current_scene_mouse_coords = lambda: QPointF(0, 0)
     undo_all_redo_all(window)
     assert saved_map(window, tmp_path / 'b.mp') == after_paste
+
+
+def test_map_level_change_skips_plain_pixmaps_but_updates_pois(window):
+    scene = window.map_canvas
+    scene.command_create_poi(scene.sceneRect().center())
+    poi = next(i for i in scene.selectedItems() if isinstance(i, map_items.PoiAsPixmap))
+    tile = scene.addPixmap(QPixmap(1, 1))
+
+    window.menu_view_set_map_level_2()
+    assert scene.get_map_level() == 2
+    assert tile.isVisible()
+    assert not poi.isVisible()
+
+    window.menu_view_set_map_level_0()
+    assert poi.isVisible()
 
 
 def test_moved_poi_keeps_position_after_map_level_change(window):

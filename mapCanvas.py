@@ -447,7 +447,7 @@ class mapCanvas(QGraphicsScene):
         self.parent.update_progress_bar('set_maximum', len(_map_items))
         self.parent.update_progress_bar('set_value', 0)
         for item_num, item in enumerate(_map_items):
-            if item._accept_map_level_change:
+            if getattr(item, '_accept_map_level_change', False):
                 item.set_map_level()
             if item_num % one_perc == 0:
                 self.parent.update_progress_bar('set_value', item_num)
