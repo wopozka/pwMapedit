@@ -1132,6 +1132,9 @@ class Data_X(object):
 # tutaj chyba lepiej byloby uzyc QPainterPath
 # class BasicMapItem(QGraphicsItemGroup):
 class BasicMapItem(object):
+    # klucze z others, ktore przy zapisie musza stac zaraz po Label (a nie na koncu rekordu)
+    OTHERS_AFTER_LABEL = ('DontFind',)
+
     def __init__(self, map_obj_id, map_objects_properties=None, _projection=None):
         """
         basic map items properties, derived map items inherit from it
@@ -1467,6 +1470,7 @@ class BasicMapItem(object):
         mp_record.append('Type=' + str(hex(self._map_type)))
         if self.label1 is not None and self.label1:
             mp_record.append('Label=' + self.label1)
+        mp_record += [f'{key}={val}' for key, val in self.get_others() if key in self.OTHERS_AFTER_LABEL]
         if self.endlevel is not None and self.endlevel:
             mp_record.append('EndLevel=' + str(self.endlevel))
         if self.dirindicator is not None and self.dirindicator:
@@ -1491,7 +1495,7 @@ class BasicMapItem(object):
         return []
 
     def to_mp_record_others(self):
-        return [f'{key}={val}' for key, val in self.get_others()]
+        return [f'{key}={val}' for key, val in self.get_others() if key not in self.OTHERS_AFTER_LABEL]
 
 
 class BasicSignRestrict(object):

@@ -149,6 +149,12 @@ void MapObject::set_data(const std::vector<std::string_view>& comments, const st
     }
 }
 
+namespace {
+// klucze z others, ktore przy zapisie musza stac zaraz po Label (a nie na koncu rekordu);
+// odpowiednik BasicMapItem.OTHERS_AFTER_LABEL w Pythonie
+bool is_other_after_label(const std::string& key) { return key == "DontFind"; }
+}  // namespace
+
 std::vector<std::string> MapObject::to_mp_record(int precision) const {
     std::vector<std::string> rec;
     if (comment && !comment->empty())
@@ -156,6 +162,8 @@ std::vector<std::string> MapObject::to_mp_record(int precision) const {
     if (kind_ != ObjectKind::Basic) rec.emplace_back(object_kind_section(kind_));
     if (type) rec.push_back("Type=" + py::hex(*type));
     if (label1 && !label1->empty()) rec.push_back("Label=" + *label1);
+    for (const auto& [k, v] : others)
+        if (is_other_after_label(k)) rec.push_back(k + "=" + v);
     if (endlevel) rec.push_back("EndLevel=" + std::to_string(endlevel));
     if (dirindicator) rec.emplace_back("DirIndicator=1");
     if (routeparam) {
@@ -175,7 +183,8 @@ std::vector<std::string> MapObject::to_mp_record(int precision) const {
     }
     if (label2 && !label2->empty()) rec.push_back("Label2=" + *label2);
     if (label3 && !label3->empty()) rec.push_back("Label3=" + *label3);
-    for (const auto& [k, v] : others) rec.push_back(k + "=" + v);
+    for (const auto& [k, v] : others)
+        if (!is_other_after_label(k)) rec.push_back(k + "=" + v);
     return rec;
 }
 
